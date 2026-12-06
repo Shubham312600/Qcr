@@ -84,12 +84,22 @@ export function prependClipWithDedupe(
     return [updated, ...history.slice(1)];
   }
 
+  const existingClip = existingIndex >= 0 ? history[existingIndex] : null;
+  const mergedClip = existingClip
+    ? {
+        ...nextClip,
+        id: existingClip.id,
+        pinned: existingClip.pinned,
+        correction: nextClip.correction ?? existingClip.correction,
+      }
+    : nextClip;
+
   const filtered =
     existingIndex > 0
       ? [...history.slice(0, existingIndex), ...history.slice(existingIndex + 1)]
       : history;
 
-  const combined = [nextClip, ...filtered];
+  const combined = [mergedClip, ...filtered];
   if (combined.length <= maxItems) {
     return combined;
   }
@@ -118,6 +128,7 @@ export function filterClips(
       if (!q) return true;
       return (
         clip.text.toLowerCase().includes(q) ||
+        (clip.correction?.correctedText?.toLowerCase().includes(q) ?? false) ||
         clip.sourceLabel.toLowerCase().includes(q) ||
         clip.profileName.toLowerCase().includes(q)
       );

@@ -2,6 +2,8 @@ package com.cliplens.ocr;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -54,6 +56,17 @@ public class ClipLensNativePlugin extends Plugin {
 
     private static volatile WeakReference<ClipLensNativePlugin> activeInstance =
         new WeakReference<>(null);
+    private static volatile String lastSelfWrittenText = "";
+    private static volatile long lastSelfWrittenAtMs = 0L;
+
+    private ClipboardManager clipboardManager;
+    private ClipboardManager.OnPrimaryClipChangedListener clipboardListener;
+    private String lastObservedClipboardText = "";
+
+    public static void markSelfClipboardWrite(String text) {
+        lastSelfWrittenText = text != null ? text : "";
+        lastSelfWrittenAtMs = System.currentTimeMillis();
+    }
 
     public static boolean isAutoStartEnabled(Context context) {
         if (context == null) return false;
@@ -120,15 +133,76 @@ public class ClipLensNativePlugin extends Plugin {
     public void load() {
         super.load();
         activeInstance = new WeakReference<>(this);
+        registerClipboardMonitor();
     }
 
     @Override
     protected void handleOnDestroy() {
+        unregisterClipboardMonitor();
         ClipLensNativePlugin current = activeInstance.get();
         if (current == this) {
             activeInstance.clear();
         }
         super.handleOnDestroy();
+    }
+
+    private void registerClipboardMonitor() {
+        Context context = getContext();
+        if (context == null) return;
+        try {
+            clipboardManager =
+                (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboardManager == null) return;
+            clipboardListener = () -> {
+                try {
+                    if (!clipboardManager.hasPrimaryClip()) return;
+                    ClipData clip = clipboardManager.getPrimaryClip();
+                    if (clip == null || clip.getItemCount() == 0) return;
+                    CharSequence raw = clip.getItemAt(0).coerceToText(context);
+                    if (raw == null) return;
+                    String text = raw.toString();
+                    if (text.trim().isEmpty()) return;
+
+                    long now = System.currentTimeMillis();
+                    if (
+                        text.equals(lastSelfWrittenText) &&
+                        (now - lastSelfWrittenAtMs) < 3000L
+                    ) {
+                        lastObservedClipboardText = text;
+                        return;
+                    }
+                    if (text.equals(lastObservedClipboardText)) {
+                        return;
+                    }
+                    lastObservedClipboardText = text;
+
+                    appendAndNotifyClip(
+                        context,
+                        "clip-" + now,
+                        text,
+                        "Android Clipboard",
+                        now
+                    );
+                } catch (Exception ignored) {
+                    // Ignore transient clipboard read restrictions on background Android 10+
+                }
+            };
+            clipboardManager.addPrimaryClipChangedListener(clipboardListener);
+        } catch (Exception ignored) {
+            // Safe fallback if ClipboardManager is unavailable
+        }
+    }
+
+    private void unregisterClipboardMonitor() {
+        if (clipboardManager != null && clipboardListener != null) {
+            try {
+                clipboardManager.removePrimaryClipChangedListener(clipboardListener);
+            } catch (Exception ignored) {
+                // Ignore
+            }
+        }
+        clipboardListener = null;
+        clipboardManager = null;
     }
 
     private boolean canDrawOverlays() {

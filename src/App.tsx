@@ -3,6 +3,7 @@ import { ImageUp, Menu, Monitor, Square } from 'lucide-react';
 import type {
   AppProfile,
   CaptureSourceKind,
+  ClipCorrectionState,
   ClipItem,
   DetectedTextRegion,
   InstalledAndroidApp,
@@ -32,6 +33,7 @@ import {
   shouldAutoStopSessionAfterCopy,
 } from './utils/sessionSettings';
 import { copyTextToClipboard } from './utils/clipboard';
+import { analyzeAndCorrectClipboardText } from './utils/correctionClient';
 import { prepareCanvasForOcr, runOcrOnCanvas } from './utils/ocrEngine';
 import {
   drainNativeAndroidClips,
@@ -116,6 +118,9 @@ export default function App() {
 
   const [extractedText, setExtractedText] = useState('');
   const [rawExtractedText, setRawExtractedText] = useState('');
+  const [activeClipId, setActiveClipId] = useState<string | null>(null);
+  const [activeCorrection, setActiveCorrection] =
+    useState<ClipCorrectionState | null>(null);
   const [lastConfidence, setLastConfidence] = useState<number | null>(null);
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [ocrProgress, setOcrProgress] = useState<OcrProgressState>({
@@ -127,6 +132,16 @@ export default function App() {
   const headerFileInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+  const clipsRef = useRef<ClipItem[]>(clips);
+  clipsRef.current = clips;
+  const activeClipIdRef = useRef<string | null>(activeClipId);
+  activeClipIdRef.current = activeClipId;
+  const clipCorrectionSeqRef = useRef<Map<string, number>>(new Map());
+  const clipAbortRef = useRef<Map<string, AbortController>>(new Map());
+  const lastProgrammaticCopyRef = useRef<{ text: string; at: number }>({
+    text: '',
+    at: 0,
+  });
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0],
@@ -182,35 +197,168 @@ export default function App() {
     []
   );
 
-  const ingestNativeClips = useCallback((nativeClips: NativeCapturedClip[]) => {
-    if (nativeClips.length === 0) return;
-    const profile = activeProfileRef.current;
+  const runSilentCorrectionForClip = useCallback(
+    (
+      clipId: string,
+      text: string,
+      contextHint: string,
+      options?: { forceRefresh?: boolean; syncActivePanel?: boolean }
+    ) => {
+      if (!text.trim()) return;
 
-    setClips((prev) => {
-      let next = prev;
-      for (const item of nativeClips) {
+      const prevController = clipAbortRef.current.get(clipId);
+      if (prevController) {
+        prevController.abort();
+      }
+
+      const controller = new AbortController();
+      clipAbortRef.current.set(clipId, controller);
+
+      const nextSeq = (clipCorrectionSeqRef.current.get(clipId) ?? 0) + 1;
+      clipCorrectionSeqRef.current.set(clipId, nextSeq);
+
+      const applyState = (correctionState: ClipCorrectionState) => {
+        if (clipCorrectionSeqRef.current.get(clipId) !== nextSeq) {
+          return;
+        }
+        setClips((prev) =>
+          prev.map((item) =>
+            item.id === clipId ? { ...item, correction: correctionState } : item
+          )
+        );
+        if (
+          options?.syncActivePanel ||
+          activeClipIdRef.current === clipId
+        ) {
+          setActiveCorrection(correctionState);
+        }
+      };
+
+      void analyzeAndCorrectClipboardText(text, {
+        contextHint,
+        forceRefresh: options?.forceRefresh,
+        signal: controller.signal,
+        onStatusChange: applyState,
+      }).finally(() => {
+        if (clipAbortRef.current.get(clipId) === controller) {
+          clipAbortRef.current.delete(clipId);
+        }
+      });
+    },
+    []
+  );
+
+  const registerAndAnalyzeClip = useCallback(
+    (
+      clip: ClipItem,
+      options?: { syncActivePanel?: boolean }
+    ) => {
+      const existingMatch = clipsRef.current.find(
+        (item) => item.text === clip.text && item.profileId === clip.profileId
+      );
+      const targetId = existingMatch ? existingMatch.id : clip.id;
+
+      setClips((prev) => prependClipWithDedupe(prev, clip));
+
+      if (options?.syncActivePanel) {
+        setActiveClipId(targetId);
+      }
+
+      // Avoid re-analysing identical unchanged clipboard text already verified
+      if (
+        existingMatch?.correction &&
+        (existingMatch.correction.status === 'completed' ||
+          existingMatch.correction.status === 'no_distortion')
+      ) {
+        if (options?.syncActivePanel) {
+          setActiveCorrection(existingMatch.correction);
+        }
+        return;
+      }
+
+      runSilentCorrectionForClip(targetId, clip.text, clip.sourceLabel, {
+        syncActivePanel: options?.syncActivePanel,
+      });
+    },
+    [runSilentCorrectionForClip]
+  );
+
+  const handleCaptureClipboardText = useCallback(
+    (rawText: string, captureSourceLabel: string) => {
+      if (!rawText.trim()) return;
+      const profile = activeProfileRef.current;
+      const clip = createClipItem({
+        id: `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        rawText,
+        cleanupMode: 'preserve-lines',
+        sourceLabel: captureSourceLabel,
+        profileId: profile.id,
+        profileName: profile.name,
+        confidence: 100,
+      });
+      if (!clip.text.trim()) return;
+      setRawExtractedText(rawText);
+      setExtractedText(clip.text);
+      setLastConfidence(100);
+      registerAndAnalyzeClip(clip, { syncActivePanel: true });
+    },
+    [registerAndAnalyzeClip]
+  );
+
+  const handleRetryCorrection = useCallback(
+    (clipId: string) => {
+      const target = clipsRef.current.find((item) => item.id === clipId);
+      if (!target) return;
+      runSilentCorrectionForClip(target.id, target.text, target.sourceLabel, {
+        forceRefresh: true,
+        syncActivePanel: activeClipIdRef.current === clipId,
+      });
+    },
+    [runSilentCorrectionForClip]
+  );
+
+  const handleRetryActiveCorrection = useCallback(() => {
+    if (activeClipIdRef.current) {
+      handleRetryCorrection(activeClipIdRef.current);
+      return;
+    }
+    if (extractedText.trim()) {
+      handleCaptureClipboardText(extractedText, 'Manual Recheck');
+    }
+  }, [extractedText, handleCaptureClipboardText, handleRetryCorrection]);
+
+  const ingestNativeClips = useCallback(
+    (nativeClips: NativeCapturedClip[]) => {
+      if (nativeClips.length === 0) return;
+      const profile = activeProfileRef.current;
+
+      for (let idx = 0; idx < nativeClips.length; idx += 1) {
+        const item = nativeClips[idx];
+        const isLatest = idx === nativeClips.length - 1;
         const clip = createClipItem({
-          id: item.id || `native-${Date.now().toString(36)}`,
+          id: item.id || `native-${Date.now().toString(36)}-${idx}`,
           rawText: item.text,
-          cleanupMode: profile.cleanupMode,
+          cleanupMode:
+            item.sourceLabel === 'Android Clipboard'
+              ? 'preserve-lines'
+              : profile.cleanupMode,
           sourceLabel: item.sourceLabel || 'Android Floating Overlay',
           profileId: profile.id,
           profileName: profile.name,
-          confidence: 96,
+          confidence: item.sourceLabel === 'Android Clipboard' ? 100 : 96,
           createdAt: item.createdAt || Date.now(),
         });
-        next = prependClipWithDedupe(next, clip);
+        if (!clip.text.trim()) continue;
+        if (isLatest) {
+          setRawExtractedText(item.text);
+          setExtractedText(clip.text);
+          setLastConfidence(clip.confidence);
+        }
+        registerAndAnalyzeClip(clip, { syncActivePanel: isLatest });
       }
-      return next;
-    });
-
-    const latest = nativeClips[nativeClips.length - 1];
-    if (latest?.text) {
-      setRawExtractedText(latest.text);
-      setExtractedText(formatExtractedText(latest.text, profile.cleanupMode));
-      setLastConfidence(96);
-    }
-  }, []);
+    },
+    [registerAndAnalyzeClip]
+  );
 
   const syncNativeAndroidState = useCallback(async () => {
     if (!isAndroidNativeApp()) return;
@@ -318,6 +466,7 @@ export default function App() {
   }, [revokePreviousObjectUrl]);
 
   useEffect(() => {
+    const abortControllers = clipAbortRef.current;
     return () => {
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop());
@@ -325,6 +474,8 @@ export default function App() {
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
       }
+      abortControllers.forEach((controller) => controller.abort());
+      abortControllers.clear();
     };
   }, []);
 
@@ -356,21 +507,55 @@ export default function App() {
   useEffect(() => {
     const handlePaste = (event: ClipboardEvent) => {
       const items = event.clipboardData?.items;
-      if (!items) return;
-      for (const item of Array.from(items)) {
-        if (item.type.startsWith('image/')) {
-          const file = item.getAsFile();
-          if (file) {
-            event.preventDefault();
-            handleLoadImageFile(file);
-            return;
+      if (items) {
+        for (const item of Array.from(items)) {
+          if (item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) {
+              event.preventDefault();
+              handleLoadImageFile(file);
+              return;
+            }
           }
         }
       }
+
+      // If user is typing inside an input/textarea/contentEditable, let native paste handle it
+      const target = event.target as HTMLElement | null;
+      const isEditableTarget =
+        Boolean(target) &&
+        (target!.tagName === 'INPUT' ||
+          target!.tagName === 'TEXTAREA' ||
+          target!.isContentEditable);
+      if (isEditableTarget) return;
+
+      const pastedText = event.clipboardData?.getData('text/plain');
+      if (pastedText && pastedText.trim()) {
+        event.preventDefault();
+        handleCaptureClipboardText(pastedText, 'Clipboard Paste');
+      }
     };
+
+    const handleCopy = () => {
+      const now = Date.now();
+      const selection = window.getSelection()?.toString() ?? '';
+      if (!selection.trim()) return;
+      if (
+        selection === lastProgrammaticCopyRef.current.text &&
+        now - lastProgrammaticCopyRef.current.at < 2500
+      ) {
+        return;
+      }
+      handleCaptureClipboardText(selection, 'Copied Text');
+    };
+
     window.addEventListener('paste', handlePaste);
-    return () => window.removeEventListener('paste', handlePaste);
-  }, [handleLoadImageFile]);
+    window.addEventListener('copy', handleCopy);
+    return () => {
+      window.removeEventListener('paste', handlePaste);
+      window.removeEventListener('copy', handleCopy);
+    };
+  }, [handleCaptureClipboardText, handleLoadImageFile]);
 
   const handleRequestNativeOverlayPermission = useCallback(async () => {
     setSessionError(null);
@@ -470,6 +655,7 @@ export default function App() {
   );
 
   const handleCopyText = useCallback(async (text: string): Promise<boolean> => {
+    lastProgrammaticCopyRef.current = { text, at: Date.now() };
     const ok = await copyTextToClipboard(text);
     if (ok) {
       setCopiedNotice(true);
@@ -477,6 +663,35 @@ export default function App() {
     }
     return ok;
   }, []);
+
+  const handleSyncSystemClipboard = useCallback(async (): Promise<{
+    captured: boolean;
+    message?: string;
+  }> => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+      return {
+        captured: false,
+        message: 'Direct clipboard read is restricted in this browser. Paste copied text into the box above instead.',
+      };
+    }
+
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text || !text.trim()) {
+        return {
+          captured: false,
+          message: 'System clipboard does not currently contain text.',
+        };
+      }
+      handleCaptureClipboardText(text, 'System Clipboard');
+      return { captured: true };
+    } catch {
+      return {
+        captured: false,
+        message: 'Clipboard read permission was not granted. Press Ctrl+V to paste directly into the monitor.',
+      };
+    }
+  }, [handleCaptureClipboardText]);
 
   const handleScanFullFrame = useCallback(
     async (
@@ -541,7 +756,7 @@ export default function App() {
               profileName: activeProfile.name,
               confidence: result.confidence,
             });
-            setClips((prev) => prependClipWithDedupe(prev, clip));
+            registerAndAnalyzeClip(clip, { syncActivePanel: true });
 
             if (activeProfile.autoCopyToClipboard) {
               await handleCopyText(cleaned);
@@ -562,7 +777,14 @@ export default function App() {
         });
       }
     },
-    [activeProfile, handleCopyText, sessionSettings, sourceKind, stopSession]
+    [
+      activeProfile,
+      handleCopyText,
+      registerAndAnalyzeClip,
+      sessionSettings,
+      sourceKind,
+      stopSession,
+    ]
   );
 
   const handleRunCropOcr = useCallback(
@@ -612,7 +834,7 @@ export default function App() {
             profileName: activeProfile.name,
             confidence: result.confidence,
           });
-          setClips((prev) => prependClipWithDedupe(prev, clip));
+          registerAndAnalyzeClip(clip, { syncActivePanel: true });
 
           if (activeProfile.autoCopyToClipboard) {
             await handleCopyText(cleaned);
@@ -632,7 +854,14 @@ export default function App() {
         });
       }
     },
-    [activeProfile, handleCopyText, sessionSettings, sourceKind, stopSession]
+    [
+      activeProfile,
+      handleCopyText,
+      registerAndAnalyzeClip,
+      sessionSettings,
+      sourceKind,
+      stopSession,
+    ]
   );
 
   const handleSelectDetectedRegion = useCallback(
@@ -652,14 +881,22 @@ export default function App() {
           profileName: activeProfile.name,
           confidence: region.confidence,
         });
-        setClips((prev) => prependClipWithDedupe(prev, clip));
+        registerAndAnalyzeClip(clip, { syncActivePanel: true });
         await handleCopyText(cleaned);
         if (shouldAutoStopSessionAfterCopy(sessionSettings, sourceKind)) {
           stopSession();
         }
       }
     },
-    [activeProfile, handleCopyText, sessionSettings, sourceKind, sourceLabel, stopSession]
+    [
+      activeProfile,
+      handleCopyText,
+      registerAndAnalyzeClip,
+      sessionSettings,
+      sourceKind,
+      sourceLabel,
+      stopSession,
+    ]
   );
 
   const handleUpdateProfile = (
@@ -848,8 +1085,16 @@ export default function App() {
               onSelectDetectedRegion={handleSelectDetectedRegion}
               extractedText={extractedText}
               rawExtractedText={rawExtractedText}
+              activeCorrection={activeCorrection}
+              onRetryActiveCorrection={handleRetryActiveCorrection}
               lastConfidence={lastConfidence}
-              onChangeExtractedText={setExtractedText}
+              onChangeExtractedText={(next) => {
+                setExtractedText(next);
+                if (!next.trim()) {
+                  setActiveCorrection(null);
+                  setActiveClipId(null);
+                }
+              }}
               onCopyText={handleCopyText}
               copiedNotice={copiedNotice}
               recentClips={clips}
@@ -872,6 +1117,9 @@ export default function App() {
               onDeleteClip={handleDeleteClip}
               onClearUnpinned={handleClearUnpinned}
               onGoToCapture={() => setActiveTab('capture')}
+              onCaptureClipboardText={handleCaptureClipboardText}
+              onSyncSystemClipboard={handleSyncSystemClipboard}
+              onRetryCorrection={handleRetryCorrection}
             />
           )}
 

@@ -656,6 +656,7 @@ public class ScreenCaptureService extends Service {
     }
 
     private void copyLineAndDismiss(String text) {
+        ClipLensNativePlugin.markSelfClipboardWrite(text);
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard != null) {
             ClipData clip = ClipData.newPlainText("ClipLens OCR", text);

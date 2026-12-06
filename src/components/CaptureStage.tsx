@@ -27,6 +27,7 @@ import type {
   AppProfile,
   CaptureInteractionMode,
   CaptureSourceKind,
+  ClipCorrectionState,
   ClipItem,
   DetectedTextRegion,
   InstalledAndroidApp,
@@ -45,6 +46,10 @@ import { CLEANUP_MODE_LABELS, OCR_LANGUAGE_LABELS } from '../utils/profiles';
 import { SAMPLE_FRAMES, type SampleFramePreset } from '../utils/sampleFrames';
 import { formatExtractedText } from '../utils/ocrFormatting';
 import { SessionAutomationCard } from './SessionAutomationCard';
+import {
+  CorrectionStatusBadge,
+  HighlightedCorrectedText,
+} from './CorrectionTextView';
 
 interface CaptureStageProps {
   profiles: AppProfile[];
@@ -80,6 +85,8 @@ interface CaptureStageProps {
   onSelectDetectedRegion: (region: DetectedTextRegion) => Promise<void>;
   extractedText: string;
   rawExtractedText: string;
+  activeCorrection: ClipCorrectionState | null;
+  onRetryActiveCorrection: () => void;
   lastConfidence: number | null;
   onChangeExtractedText: (nextText: string) => void;
   onCopyText: (text: string) => Promise<boolean>;
@@ -120,6 +127,8 @@ export function CaptureStage({
   onSelectDetectedRegion,
   extractedText,
   rawExtractedText,
+  activeCorrection,
+  onRetryActiveCorrection,
   lastConfidence,
   onChangeExtractedText,
   onCopyText,
@@ -386,7 +395,11 @@ export function CaptureStage({
   };
 
   const handleCopyRecent = async (clip: ClipItem) => {
-    const ok = await onCopyText(clip.text);
+    const textToCopy =
+      clip.correction?.status === 'completed' && clip.correction.hasChanges
+        ? clip.correction.correctedText
+        : clip.text;
+    const ok = await onCopyText(textToCopy);
     if (ok) {
       setCopiedClipId(clip.id);
       window.setTimeout(() => {
@@ -946,7 +959,14 @@ export function CaptureStage({
             <button
               type="button"
               disabled={!extractedText.trim()}
-              onClick={() => void onCopyText(extractedText)}
+              onClick={() =>
+                void onCopyText(
+                  activeCorrection?.status === 'completed' &&
+                    activeCorrection.hasChanges
+                    ? activeCorrection.correctedText
+                    : extractedText
+                )
+              }
               className={`inline-flex items-center gap-1.5 px-3.5 min-h-[38px] py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 ${
                 copiedNotice
                   ? 'bg-emerald-600 text-white'
@@ -961,18 +981,64 @@ export function CaptureStage({
               ) : (
                 <>
                   <ClipboardCopy className="h-3.5 w-3.5" />
-                  Copy Text
+                  {activeCorrection?.status === 'completed' &&
+                  activeCorrection.hasChanges
+                    ? 'Copy Corrected'
+                    : 'Copy Text'}
                 </>
               )}
             </button>
           </div>
+
+          {activeCorrection && extractedText.trim() && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CorrectionStatusBadge
+                  status={activeCorrection.status}
+                  confidence={activeCorrection.confidence}
+                />
+                {activeCorrection.status === 'unavailable' && (
+                  <button
+                    type="button"
+                    onClick={onRetryActiveCorrection}
+                    className="text-[11px] font-medium text-blue-600 hover:text-blue-700 underline underline-offset-2"
+                  >
+                    Retry check
+                  </button>
+                )}
+              </div>
+
+              {activeCorrection.status === 'completed' &&
+                activeCorrection.hasChanges &&
+                activeCorrection.correctedText !== extractedText && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
+                        AI-Corrected Text
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void onCopyText(extractedText)}
+                        className="text-[11px] font-medium text-slate-500 hover:text-slate-900 underline underline-offset-2"
+                      >
+                        Copy Original
+                      </button>
+                    </div>
+                    <HighlightedCorrectedText
+                      originalText={extractedText}
+                      correctedText={activeCorrection.correctedText}
+                    />
+                  </div>
+                )}
+            </div>
+          )}
 
           <textarea
             aria-label="Extracted OCR text output"
             data-testid="extracted-text-output"
             value={extractedText}
             onChange={(e) => onChangeExtractedText(e.target.value)}
-            rows={8}
+            rows={7}
             placeholder="Tap any highlighted line/block on the canvas or switch to Drag Crop. Selected text appears here and copies to your clipboard automatically."
             className="w-full rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-600/20 resize-y"
           />
@@ -1077,10 +1143,17 @@ export function CaptureStage({
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <p className="font-mono text-xs text-slate-800 line-clamp-2 break-words">
-                      {clip.text}
+                      {clip.correction?.status === 'completed' &&
+                      clip.correction.hasChanges
+                        ? clip.correction.correctedText
+                        : clip.text}
                     </p>
                     <p className="text-[11px] text-slate-500 tabular-nums">
-                      {clip.profileName} · {clip.confidence}% ·{' '}
+                      {clip.profileName} ·{' '}
+                      {clip.correction?.status === 'completed' &&
+                      clip.correction.hasChanges
+                        ? 'AI corrected · '
+                        : ''}
                       {new Date(clip.createdAt).toLocaleTimeString([], {
                         hour: '2-digit',
                         minute: '2-digit',

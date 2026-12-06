@@ -79,6 +79,26 @@ export interface AppProfile {
   isDefault?: boolean;
 }
 
+export type CorrectionStatus =
+  | 'checking'
+  | 'distortion_detected'
+  | 'completed'
+  | 'no_distortion'
+  | 'unavailable';
+
+export type CorrectionConfidence = 'high' | 'medium' | 'low';
+
+export interface ClipCorrectionState {
+  status: CorrectionStatus;
+  originalText: string;
+  correctedText: string;
+  confidence?: CorrectionConfidence;
+  signals?: string[];
+  hasChanges: boolean;
+  checkedAt?: number;
+  errorDetail?: string;
+}
+
 export interface ClipItem {
   id: string;
   text: string;
@@ -91,6 +111,7 @@ export interface ClipItem {
   pinned: boolean;
   charCount: number;
   wordCount: number;
+  correction?: ClipCorrectionState;
 }
 
 export interface OcrProgressState {
