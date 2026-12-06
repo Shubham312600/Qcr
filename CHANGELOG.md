@@ -1,0 +1,9 @@
+# Changelog
+
+## v1.0.0
+
+### Highlights
+- **Live Screen & Tab Capture Session**: Share any browser tab or desktop window (such as YouTube videos, slides, or terminals) and drag a selection box over on-screen text to run client-side OCR. Capture automatically turns off when the shared tab or window closes.
+- **Instant Clipboard Auto-Copy & History**: Extracted text copies automatically to your clipboard and is stored locally in a searchable, filterable Clipboard History with pinning and `.txt` export.
+- **App Session Profiles**: Built-in presets for YouTube Video, Slides & Meetings, and Code & Terminal, plus custom app profiles with configurable text cleanup modes, OCR language selection, and background-tab auto-pause.
+- **Screenshot Upload, Paste & Built-In Samples**: Supports `Ctrl+V` clipboard image pasting, drag-and-drop image uploads, dark-mode auto-inversion for higher OCR accuracy, and built-in sample frames.
