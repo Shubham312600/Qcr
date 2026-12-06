@@ -3,8 +3,9 @@
 ## Latest Release
 
 ### OS 15–Style Screen Text Extraction & Android 15 Fixes
+- **Android 15 APK Install & Size Fix**: Switched OCR to Google Play Services ML Kit (`19.0.2`) to remove 43 MB of 4 KB-aligned native `.so` binaries (cutting APK size from ~47 MB back to ~5 MB for full Android 15 16 KB compatibility), persisted the CI signing keystore across releases so future updates install in place, and added `apksigner`/`aapt2` APK verification before release.
 - **Native Android 15 Live Screen Session**: Added a Capacitor `ClipLensNative` plugin and Android 14/15 `MediaProjection` foreground service so live screen capture works directly inside the Android APK over YouTube and any other app.
-- **Floating Edge Handle & Instant Full-Line Tap-to-Copy**: Tap the draggable floating edge tab over any app to freeze the screen, highlight every detected text line with bundled Google ML Kit OCR, tap once to copy the complete line/block to your clipboard, and immediately dismiss the overlay.
+- **Floating Edge Handle & Instant Full-Line Tap-to-Copy**: Tap the draggable floating edge tab over any app to freeze the screen, highlight every detected text line with on-device ML Kit OCR, tap once to copy the complete line/block to your clipboard, and immediately dismiss the overlay.
 - **Web Tap-to-Copy Mode**: Upgraded the Capture Stage with automatic full-line/block highlights (`Tap Block` default alongside `Drag Crop`) so a single tap copies the full line immediately and dismisses the highlight overlay.
 - **Android 15 Safe-Area Fix**: Added native `WindowInsetsCompat` padding and CSS `safe-area-inset` handling so the top status bar never overlaps the app header.
 

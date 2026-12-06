@@ -49,6 +49,19 @@ function patchAndroidManifest() {
     );
   }
 
+  const metadataSnippet = [
+    '        <meta-data',
+    '            android:name="com.google.mlkit.vision.DEPENDENCIES"',
+    '            android:value="ocr" />',
+  ].join('\n');
+
+  if (!manifest.includes('com.google.mlkit.vision.DEPENDENCIES')) {
+    if (!manifest.includes('</application>')) {
+      throw new Error('Malformed AndroidManifest.xml: missing </application>');
+    }
+    manifest = manifest.replace('</application>', `${metadataSnippet}\n    </application>`);
+  }
+
   const serviceSnippet = [
     '        <service',
     '            android:name=".ScreenCaptureService"',
@@ -65,7 +78,7 @@ function patchAndroidManifest() {
   }
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('Patched AndroidManifest.xml with MediaProjection service and overlay permissions.');
+  console.log('Patched AndroidManifest.xml with MediaProjection service, ML Kit OCR metadata, and permissions.');
 }
 
 function patchAppBuildGradle() {
@@ -83,8 +96,20 @@ function patchAppBuildGradle() {
     gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
   }
 
-  const mlkitDep = "implementation 'com.google.mlkit:text-recognition:16.0.0'";
-  if (!gradle.includes('com.google.mlkit:text-recognition')) {
+  if (!gradle.includes('useLegacyPackaging')) {
+    const androidAnchor = /android\s*\{/;
+    if (!androidAnchor.test(gradle)) {
+      throw new Error('Malformed app/build.gradle: missing android block');
+    }
+    gradle = gradle.replace(
+      androidAnchor,
+      (match) =>
+        `${match}\n    packaging {\n        jniLibs {\n            useLegacyPackaging = false\n        }\n    }`
+    );
+  }
+
+  const mlkitDep = "implementation 'com.google.android.gms:play-services-mlkit-text-recognition:19.0.2'";
+  if (!gradle.includes('play-services-mlkit-text-recognition')) {
     const depsAnchor = /dependencies\s*\{/;
     if (!depsAnchor.test(gradle)) {
       throw new Error('Malformed app/build.gradle: missing dependencies block');
@@ -93,7 +118,7 @@ function patchAppBuildGradle() {
   }
 
   fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
-  console.log('Patched app/build.gradle with bundled ML Kit Text Recognition and release version.');
+  console.log('Patched app/build.gradle with Play Services ML Kit OCR 19.0.2, Android 15 packaging, and version.');
 }
 
 copyNativeJavaSources();

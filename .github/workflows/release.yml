@@ -141,6 +141,27 @@ jobs:
           }
           EOF
 
+      - name: Cache persistent Android signing keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: cliplens-android-debug-keystore-v1
+
+      - name: Ensure consistent Android signing keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=ClipLens Debug,O=ClipLens,C=US"
+          fi
+
       - name: Build Android APK
         env:
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
@@ -164,6 +185,13 @@ jobs:
             fi
           done
           exit 1
+
+      - name: Verify APK integrity and signature
+        run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)"
+          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "${APK_PATH}"
+          "${BUILD_TOOLS_DIR}/aapt2" dump badging "${APK_PATH}" | head -n 30
 
       - name: Package release assets (APK + Web Bundle)
         env:
