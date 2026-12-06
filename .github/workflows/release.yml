@@ -29,16 +29,35 @@ jobs:
         with:
           node-version: 22
 
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Install dependencies
         run: npm install
 
       - name: Run unit tests
         run: npx --yes tsx --test src/utils/ocrUtils.test.ts
 
-      - name: Type-check and build production bundle
+      - name: Type-check and build web bundle
         run: |
           npm run lint
           npm run build
+
+      - name: Build Android APK
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
 
       - name: Determine release version
         id: version
@@ -57,12 +76,13 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Package release archive
+      - name: Package release assets (APK + Web Bundle)
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
           mkdir -p release-assets
-          zip -r "release-assets/cliplens-${RELEASE_TAG}.zip" dist README.md CHANGELOG.md
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-assets/cliplens-${RELEASE_TAG}.apk"
+          zip -r "release-assets/cliplens-${RELEASE_TAG}-web.zip" dist README.md CHANGELOG.md
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -70,6 +90,8 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ClipLens ${{ steps.version.outputs.tag }}
           body_path: CHANGELOG.md
-          files: release-assets/*.zip
+          files: |
+            release-assets/*.apk
+            release-assets/*.zip
           draft: false
           prerelease: false
