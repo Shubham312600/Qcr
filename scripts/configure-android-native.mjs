@@ -68,14 +68,28 @@ function patchAndroidManifest() {
     '            <action android:name="android.intent.action.MAIN" />',
     '            <category android:name="android.intent.category.LAUNCHER" />',
     '        </intent>',
+    '        <intent>',
+    '            <action android:name="android.intent.action.MAIN" />',
+    '            <category android:name="android.intent.category.HOME" />',
+    '        </intent>',
     '    </queries>',
   ].join('\n');
 
-  if (!manifest.includes('<queries>')) {
-    if (!manifest.includes('<application')) {
-      throw new Error('Malformed AndroidManifest.xml: missing <application');
+  if (!manifest.includes('android.intent.category.HOME')) {
+    if (manifest.includes('<queries>')) {
+      const homeIntent = [
+        '        <intent>',
+        '            <action android:name="android.intent.action.MAIN" />',
+        '            <category android:name="android.intent.category.HOME" />',
+        '        </intent>',
+      ].join('\n');
+      manifest = manifest.replace('</queries>', `${homeIntent}\n    </queries>`);
+    } else {
+      if (!manifest.includes('<application')) {
+        throw new Error('Malformed AndroidManifest.xml: missing <application');
+      }
+      manifest = manifest.replace('<application', `${queriesSnippet}\n\n    <application`);
     }
-    manifest = manifest.replace('<application', `${queriesSnippet}\n\n    <application`);
   }
 
   const requiredPermissions = [

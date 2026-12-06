@@ -3,6 +3,7 @@
 ## Latest Release
 
 ### OS 15–Style Screen Text Extraction & Android 15 Fixes
+- **Specific-App Auto-Trigger Stability Fix**: Opening the notification shade, taking phone screenshots, or triggering system/floating overlays over a watched app no longer stops the capture session—ClipLens now inspects active `TYPE_APPLICATION` windows and only stops after a short debounce when you genuinely return Home or switch to another launchable app.
 - **Specific-App Auto-Trigger (Open to Start, Close to Stop)**: Add any installed Android app (such as YouTube or Chrome) to your Target Apps list with a master toggle and per-app switches. When enabled, ClipLens automatically starts the floating edge capture session the moment a chosen app opens and turns it off automatically when you leave or close that app.
 - **Instant Auto-Start on App Open**: Added a Session Automation setting that launches live screen capture immediately when you open ClipLens without showing the app interface (tap Cancel, the notification, or the overlay `App` button anytime to open settings).
 - **Auto-Stop Session After Copying**: Enabled automatic session stop after copying text so both the capture session and floating edge button turn off right after a clip is copied (configurable in Session Automation settings).

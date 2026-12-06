@@ -1,12 +1,14 @@
 package com.cliplens.ocr;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -32,6 +34,8 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -43,6 +47,7 @@ import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -87,10 +92,14 @@ public class ClipLensAppWatcherService extends AccessibilityService {
     private WindowManager.LayoutParams floatingEdgeParams;
     private View captureOverlayView;
 
+    private static final long STOP_DEBOUNCE_MS = 450L;
+
     private String currentWatchedPackage = null;
     private boolean suppressedForCurrentAppVisit = false;
     private boolean isCapturing = false;
     private int screenHeight = 2400;
+    private final Set<String> homeLauncherPackages = new HashSet<>();
+    private Runnable pendingStopRunnable = null;
 
     @Override
     protected void onServiceConnected() {
@@ -98,6 +107,20 @@ public class ClipLensAppWatcherService extends AccessibilityService {
         mainHandler = new Handler(Looper.getMainLooper());
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+        try {
+            AccessibilityServiceInfo info = getServiceInfo();
+            if (info != null) {
+                info.eventTypes |=
+                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                        | AccessibilityEvent.TYPE_WINDOWS_CHANGED;
+                info.flags |=
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+                setServiceInfo(info);
+            }
+        } catch (Exception ignored) {
+            // Keep XML defaults
+        }
+        refreshHomeLauncherPackages();
         activeInstance = new WeakReference<>(this);
         connected = true;
         ClipLensNativePlugin.notifySessionStateChanged(
@@ -107,24 +130,73 @@ public class ClipLensAppWatcherService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        if (event == null) return;
+        int eventType = event.getEventType();
+        if (
+            eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
             return;
         }
+
+        boolean featureEnabled = ClipLensNativePlugin.isAppTriggerEnabled(this);
+        Set<String> watchedPackages = ClipLensNativePlugin.getWatchedPackages(this);
+
+        if (!featureEnabled || watchedPackages.isEmpty()) {
+            cancelPendingStop();
+            currentWatchedPackage = null;
+            suppressedForCurrentAppVisit = false;
+            if (sessionOverlayActive || captureOverlayView != null) {
+                endWatchedSession(true);
+            }
+            return;
+        }
+
+        // 1. Always inspect currently visible TYPE_APPLICATION windows first.
+        // If any watched app is still visible (even underneath the notification shade,
+        // screenshot preview, volume bar, keyboard, or floating popup), KEEP the session active.
+        String visibleWatchedPkg = findVisibleWatchedApplicationPackage(watchedPackages);
+        if (visibleWatchedPkg != null) {
+            cancelPendingStop();
+            handleWatchedAppForeground(visibleWatchedPkg);
+            return;
+        }
+
+        // 2. If the notification shade, quick settings, screenshot UI, keyboard, or another
+        // system/transient overlay currently owns focus, never stop the session.
+        if (isSystemOrTransientWindowActive()) {
+            cancelPendingStop();
+            return;
+        }
+
+        // 3. For TYPE_WINDOWS_CHANGED when no watched app is visible anymore:
+        // only schedule a stop if a real non-watched launchable app or Home launcher is ACTIVE.
+        if (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            String activeAppPkg = findFocusedApplicationPackage();
+            if (activeAppPkg != null && shouldStopForForegroundPackage(activeAppPkg, watchedPackages)) {
+                scheduleDebouncedStop(watchedPackages);
+            }
+            return;
+        }
+
+        // 4. TYPE_WINDOW_STATE_CHANGED handling: ignore non-application windows (system bars,
+        // notification shade, screenshot overlays, keyboards, accessibility overlays).
+        if (!isEventFromApplicationWindow(event)) {
+            return;
+        }
+
         CharSequence pkgSeq = event.getPackageName();
         if (pkgSeq == null) return;
         String pkg = pkgSeq.toString().trim();
-        if (pkg.isEmpty()) return;
-
-        // Ignore transient system UI & keyboard windows so sessions do not flicker off
-        if (isTransientSystemPackage(pkg)) {
+        if (pkg.isEmpty() || isTransientOverlayPackage(pkg)) {
             return;
         }
 
-        // Ignore our own overlay windows, but treat switching into ClipLens MainActivity as leaving the watched app
         if (pkg.equals(getPackageName())) {
             CharSequence clsSeq = event.getClassName();
             String cls = clsSeq != null ? clsSeq.toString() : "";
             if (cls.endsWith("MainActivity")) {
+                cancelPendingStop();
                 currentWatchedPackage = null;
                 suppressedForCurrentAppVisit = false;
                 if (sessionOverlayActive || captureOverlayView != null) {
@@ -134,40 +206,224 @@ public class ClipLensAppWatcherService extends AccessibilityService {
             return;
         }
 
-        boolean featureEnabled = ClipLensNativePlugin.isAppTriggerEnabled(this);
-        Set<String> watchedPackages = ClipLensNativePlugin.getWatchedPackages(this);
-
-        if (!featureEnabled || watchedPackages.isEmpty()) {
-            currentWatchedPackage = null;
-            suppressedForCurrentAppVisit = false;
-            if (sessionOverlayActive || captureOverlayView != null) {
-                endWatchedSession(true);
-            }
-            return;
-        }
-
         if (watchedPackages.contains(pkg)) {
-            if (!pkg.equals(currentWatchedPackage)) {
-                currentWatchedPackage = pkg;
-                suppressedForCurrentAppVisit = false;
-                if (!ScreenCaptureService.isRunning()) {
-                    startWatchedSession();
-                }
-            } else if (
-                !suppressedForCurrentAppVisit &&
-                !sessionOverlayActive &&
-                captureOverlayView == null &&
-                !ScreenCaptureService.isRunning()
-            ) {
+            cancelPendingStop();
+            handleWatchedAppForeground(pkg);
+        } else if (shouldStopForForegroundPackage(pkg, watchedPackages)) {
+            // Only stop when switching to Home or another real launchable app (debounced)
+            scheduleDebouncedStop(watchedPackages);
+        }
+    }
+
+    private void handleWatchedAppForeground(String pkg) {
+        if (!pkg.equals(currentWatchedPackage)) {
+            currentWatchedPackage = pkg;
+            suppressedForCurrentAppVisit = false;
+            if (!ScreenCaptureService.isRunning()) {
                 startWatchedSession();
             }
-        } else {
-            // Switched to home launcher or a non-watched app -> automatically stop session
+        } else if (
+            !suppressedForCurrentAppVisit &&
+            !sessionOverlayActive &&
+            captureOverlayView == null &&
+            !ScreenCaptureService.isRunning()
+        ) {
+            startWatchedSession();
+        }
+    }
+
+    private void scheduleDebouncedStop(Set<String> watchedPackages) {
+        if (mainHandler == null) return;
+        if (!sessionOverlayActive && captureOverlayView == null && currentWatchedPackage == null) {
+            return;
+        }
+        cancelPendingStop();
+        pendingStopRunnable = () -> {
+            pendingStopRunnable = null;
+            // Re-verify before stopping: if the watched app is still visible, or a system
+            // shade / screenshot overlay is currently active, keep the session running.
+            String stillVisibleWatched = findVisibleWatchedApplicationPackage(watchedPackages);
+            if (stillVisibleWatched != null) {
+                handleWatchedAppForeground(stillVisibleWatched);
+                return;
+            }
+            if (isSystemOrTransientWindowActive()) {
+                return;
+            }
+            String activeAppPkg = findFocusedApplicationPackage();
+            if (activeAppPkg != null && !shouldStopForForegroundPackage(activeAppPkg, watchedPackages)) {
+                return;
+            }
             currentWatchedPackage = null;
             suppressedForCurrentAppVisit = false;
             if (sessionOverlayActive || captureOverlayView != null) {
                 endWatchedSession(true);
             }
+        };
+        mainHandler.postDelayed(pendingStopRunnable, STOP_DEBOUNCE_MS);
+    }
+
+    private void cancelPendingStop() {
+        if (mainHandler != null && pendingStopRunnable != null) {
+            mainHandler.removeCallbacks(pendingStopRunnable);
+            pendingStopRunnable = null;
+        }
+    }
+
+    private boolean isEventFromApplicationWindow(AccessibilityEvent event) {
+        try {
+            int windowId = event.getWindowId();
+            if (windowId < 0) return true;
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows == null || windows.isEmpty()) return true;
+            for (AccessibilityWindowInfo win : windows) {
+                if (win != null && win.getId() == windowId) {
+                    return win.getType() == AccessibilityWindowInfo.TYPE_APPLICATION;
+                }
+            }
+        } catch (Exception ignored) {
+            // Fallback to package-level filtering
+        }
+        return true;
+    }
+
+    private boolean isSystemOrTransientWindowActive() {
+        if (captureOverlayView != null) {
+            return true;
+        }
+        try {
+            AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+            if (activeRoot != null && activeRoot.getPackageName() != null) {
+                String activePkg = activeRoot.getPackageName().toString().trim();
+                if (!activePkg.isEmpty() && isTransientOverlayPackage(activePkg)) {
+                    return true;
+                }
+            }
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null) continue;
+                    if (!win.isActive() && !win.isFocused()) continue;
+                    int type = win.getType();
+                    if (
+                        type == AccessibilityWindowInfo.TYPE_SYSTEM ||
+                        type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                        type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                    ) {
+                        return true;
+                    }
+                    AccessibilityNodeInfo root = win.getRoot();
+                    if (root != null && root.getPackageName() != null) {
+                        String pkg = root.getPackageName().toString().trim();
+                        if (!pkg.isEmpty() && isTransientOverlayPackage(pkg)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Ignore window inspection race
+        }
+        return false;
+    }
+
+    private String findVisibleWatchedApplicationPackage(Set<String> watchedPackages) {
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows == null) return null;
+            for (AccessibilityWindowInfo win : windows) {
+                if (win == null || win.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    continue;
+                }
+                AccessibilityNodeInfo root = win.getRoot();
+                if (root == null) continue;
+                CharSequence pkgSeq = root.getPackageName();
+                String pkg = pkgSeq != null ? pkgSeq.toString().trim() : "";
+                if (!pkg.isEmpty() && watchedPackages.contains(pkg)) {
+                    return pkg;
+                }
+            }
+        } catch (Exception ignored) {
+            // Ignore window inspection race
+        }
+        return null;
+    }
+
+    private String findFocusedApplicationPackage() {
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null || win.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        continue;
+                    }
+                    if (!win.isActive() && !win.isFocused()) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo root = win.getRoot();
+                    if (root != null && root.getPackageName() != null) {
+                        return root.getPackageName().toString().trim();
+                    }
+                }
+            }
+            AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+            if (activeRoot != null && activeRoot.getPackageName() != null) {
+                return activeRoot.getPackageName().toString().trim();
+            }
+        } catch (Exception ignored) {
+            // Ignore window inspection race
+        }
+        return null;
+    }
+
+    private boolean shouldStopForForegroundPackage(String pkg, Set<String> watchedPackages) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        if (watchedPackages.contains(pkg)) return false;
+        if (isTransientOverlayPackage(pkg)) return false;
+        if (pkg.equals(getPackageName())) return false;
+        // Stop ONLY when user returns to Home screen or switches to another real launchable app
+        return isHomeLauncherPackage(pkg) || isLaunchableUserApp(pkg);
+    }
+
+    private void refreshHomeLauncherPackages() {
+        homeLauncherPackages.clear();
+        try {
+            PackageManager pm = getPackageManager();
+            Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+            homeIntent.addCategory(Intent.CATEGORY_HOME);
+            List<ResolveInfo> resolved;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                resolved = pm.queryIntentActivities(
+                    homeIntent,
+                    PackageManager.ResolveInfoFlags.of(0)
+                );
+            } else {
+                resolved = pm.queryIntentActivities(homeIntent, 0);
+            }
+            if (resolved != null) {
+                for (ResolveInfo info : resolved) {
+                    if (info != null && info.activityInfo != null && info.activityInfo.packageName != null) {
+                        homeLauncherPackages.add(info.activityInfo.packageName);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Fallback to launcher name heuristic
+        }
+    }
+
+    private boolean isHomeLauncherPackage(String pkg) {
+        if (homeLauncherPackages.contains(pkg)) return true;
+        String lower = pkg.toLowerCase(Locale.ROOT);
+        return lower.contains("launcher") || lower.contains("trebuchet");
+    }
+
+    private boolean isLaunchableUserApp(String pkg) {
+        try {
+            PackageManager pm = getPackageManager();
+            return pm.getLaunchIntentForPackage(pkg) != null;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -206,6 +462,7 @@ public class ClipLensAppWatcherService extends AccessibilityService {
             boolean enabled = ClipLensNativePlugin.isAppTriggerEnabled(this);
             Set<String> watched = ClipLensNativePlugin.getWatchedPackages(this);
             if (!enabled || currentWatchedPackage == null || !watched.contains(currentWatchedPackage)) {
+                cancelPendingStop();
                 if (sessionOverlayActive || captureOverlayView != null) {
                     endWatchedSession(true);
                 }
@@ -213,15 +470,31 @@ public class ClipLensAppWatcherService extends AccessibilityService {
         });
     }
 
-    private boolean isTransientSystemPackage(String pkg) {
+    private boolean isTransientOverlayPackage(String pkg) {
         if ("com.android.systemui".equals(pkg) || "android".equals(pkg)) {
             return true;
         }
         String lower = pkg.toLowerCase(Locale.ROOT);
-        return lower.contains("inputmethod")
+        return lower.contains("systemui")
+            || lower.contains("screenshot")
+            || lower.contains("smartshot")
+            || lower.contains("longshot")
+            || lower.contains("screencapture")
+            || lower.contains("screenrecorder")
+            || lower.contains("upslide")
+            || lower.contains("floatingball")
+            || lower.contains("smartmultiwindow")
+            || lower.contains("sidebar")
+            || lower.contains("permissioncontroller")
+            || lower.contains("packageinstaller")
+            || lower.contains("inputmethod")
             || lower.contains("keyboard")
             || lower.contains("gboard")
-            || lower.contains("swiftkey");
+            || lower.contains("swiftkey")
+            || lower.contains("incallui")
+            || lower.contains("globalactions")
+            || lower.contains("volume")
+            || lower.contains("daemonservice");
     }
 
     private void startWatchedSession() {
@@ -238,6 +511,7 @@ public class ClipLensAppWatcherService extends AccessibilityService {
     private void endWatchedSession(boolean notifyJs) {
         if (mainHandler == null) return;
         mainHandler.post(() -> {
+            cancelPendingStop();
             boolean wasActive = sessionOverlayActive || floatingEdgeView != null || captureOverlayView != null;
             sessionOverlayActive = false;
             isCapturing = false;
@@ -250,6 +524,7 @@ public class ClipLensAppWatcherService extends AccessibilityService {
     }
 
     private void tearDownAll() {
+        cancelPendingStop();
         sessionOverlayActive = false;
         isCapturing = false;
         currentWatchedPackage = null;
