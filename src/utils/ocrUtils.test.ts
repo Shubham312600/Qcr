@@ -19,6 +19,15 @@ import {
   updateProfileById,
 } from './profiles';
 import { findRegionAtPoint, normalizeOcrBoxesToRegions } from './textRegions';
+import {
+  addWatchedApp,
+  DEFAULT_SESSION_SETTINGS,
+  getEnabledWatchedPackages,
+  normalizeSessionSettings,
+  removeWatchedApp,
+  shouldAutoStopSessionAfterCopy,
+  toggleWatchedApp,
+} from './sessionSettings';
 
 test('normalizeDragRect handles reverse drag and clamps within bounds', () => {
   const rect = normalizeDragRect(420, 310, -25, 50, { width: 400, height: 300 });
@@ -213,4 +222,98 @@ test('findRegionAtPoint selects the enclosing full-line region and favors smalle
 
   const outsideAll = findRegionAtPoint(regions, 0.95, 0.95);
   assert.equal(outsideAll, null);
+});
+
+test('normalizeSessionSettings applies safe defaults and preserves valid booleans', () => {
+  assert.deepEqual(normalizeSessionSettings(null), DEFAULT_SESSION_SETTINGS);
+  assert.deepEqual(normalizeSessionSettings({ autoStartOnLaunch: true }), {
+    autoStartOnLaunch: true,
+    autoStopAfterCopy: true,
+    appTriggerEnabled: false,
+    watchedApps: [],
+  });
+  assert.deepEqual(
+    normalizeSessionSettings({
+      autoStartOnLaunch: true,
+      autoStopAfterCopy: false,
+      appTriggerEnabled: true,
+      watchedApps: [
+        { packageName: 'com.google.android.youtube', appName: 'YouTube', enabled: true },
+        { packageName: 'com.google.android.youtube', appName: 'Duplicate', enabled: false },
+      ],
+    }),
+    {
+      autoStartOnLaunch: true,
+      autoStopAfterCopy: false,
+      appTriggerEnabled: true,
+      watchedApps: [
+        { packageName: 'com.google.android.youtube', appName: 'YouTube', enabled: true },
+      ],
+    }
+  );
+});
+
+test('watched-app helpers add, toggle, filter, and remove target apps cleanly', () => {
+  const list1 = addWatchedApp([], {
+    packageName: 'com.google.android.youtube',
+    appName: 'YouTube',
+  });
+  const list2 = addWatchedApp(list1, {
+    packageName: 'com.android.chrome',
+    appName: 'Chrome',
+  });
+  assert.equal(list2.length, 2);
+
+  const toggled = toggleWatchedApp(list2, 'com.android.chrome');
+  assert.deepEqual(
+    getEnabledWatchedPackages({
+      ...DEFAULT_SESSION_SETTINGS,
+      appTriggerEnabled: true,
+      watchedApps: toggled,
+    }),
+    ['com.google.android.youtube']
+  );
+  assert.deepEqual(
+    getEnabledWatchedPackages({
+      ...DEFAULT_SESSION_SETTINGS,
+      appTriggerEnabled: false,
+      watchedApps: toggled,
+    }),
+    []
+  );
+
+  const removed = removeWatchedApp(toggled, 'com.google.android.youtube');
+  assert.equal(removed.length, 1);
+  assert.equal(removed[0].packageName, 'com.android.chrome');
+});
+
+test('shouldAutoStopSessionAfterCopy triggers only for live sessions when enabled', () => {
+  assert.equal(
+    shouldAutoStopSessionAfterCopy(
+      { ...DEFAULT_SESSION_SETTINGS, autoStopAfterCopy: true },
+      'screen'
+    ),
+    true
+  );
+  assert.equal(
+    shouldAutoStopSessionAfterCopy(
+      { ...DEFAULT_SESSION_SETTINGS, autoStopAfterCopy: true },
+      'native-android'
+    ),
+    true
+  );
+  assert.equal(
+    shouldAutoStopSessionAfterCopy(
+      { ...DEFAULT_SESSION_SETTINGS, autoStopAfterCopy: true },
+      'sample'
+    ),
+    false
+  );
+  assert.equal(
+    shouldAutoStopSessionAfterCopy(
+      { ...DEFAULT_SESSION_SETTINGS, autoStopAfterCopy: false },
+      'screen'
+    ),
+    false
+  );
 });

@@ -42,7 +42,29 @@ export interface NativeCapturedClip {
 export interface NativeOverlayStatus {
   supported: boolean;
   hasOverlayPermission: boolean;
+  hasAccessibilityPermission: boolean;
   isSessionActive: boolean;
+  autoStartOnLaunch?: boolean;
+  autoStopAfterCopy?: boolean;
+  appTriggerEnabled?: boolean;
+}
+
+export interface WatchedAppRule {
+  packageName: string;
+  appName: string;
+  enabled: boolean;
+}
+
+export interface InstalledAndroidApp {
+  packageName: string;
+  appName: string;
+}
+
+export interface SessionAutomationSettings {
+  autoStartOnLaunch: boolean;
+  autoStopAfterCopy: boolean;
+  appTriggerEnabled: boolean;
+  watchedApps: WatchedAppRule[];
 }
 
 export interface AppProfile {

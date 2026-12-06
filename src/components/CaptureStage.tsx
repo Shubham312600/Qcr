@@ -29,9 +29,11 @@ import type {
   CaptureSourceKind,
   ClipItem,
   DetectedTextRegion,
+  InstalledAndroidApp,
   NativeOverlayStatus,
   OcrProgressState,
   SelectionRect,
+  SessionAutomationSettings,
   TextCleanupMode,
 } from '../types/ocr';
 import {
@@ -42,6 +44,7 @@ import {
 import { CLEANUP_MODE_LABELS, OCR_LANGUAGE_LABELS } from '../utils/profiles';
 import { SAMPLE_FRAMES, type SampleFramePreset } from '../utils/sampleFrames';
 import { formatExtractedText } from '../utils/ocrFormatting';
+import { SessionAutomationCard } from './SessionAutomationCard';
 
 interface CaptureStageProps {
   profiles: AppProfile[];
@@ -84,6 +87,11 @@ interface CaptureStageProps {
   recentClips: ClipItem[];
   onOpenHistory: () => void;
   sessionError: string | null;
+  sessionSettings: SessionAutomationSettings;
+  onUpdateSessionSettings: (patch: Partial<SessionAutomationSettings>) => void;
+  installedApps: InstalledAndroidApp[];
+  onRefreshInstalledApps: () => void;
+  onOpenAccessibilitySettings: () => void;
 }
 
 export function CaptureStage({
@@ -119,6 +127,11 @@ export function CaptureStage({
   recentClips,
   onOpenHistory,
   sessionError,
+  sessionSettings,
+  onUpdateSessionSettings,
+  installedApps,
+  onRefreshInstalledApps,
+  onOpenAccessibilitySettings,
 }: CaptureStageProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -608,7 +621,9 @@ export function CaptureStage({
                   Floating Edge Trigger Active
                 </h1>
                 <p className="text-sm text-slate-600 leading-relaxed">
-                  Switch to YouTube or any other app on your phone. Tap the floating edge handle on the side of your screen to highlight every text block, then tap any block to copy the full line and close the overlay immediately.
+                  {sessionSettings.autoStopAfterCopy
+                    ? 'Switch to YouTube or any other app on your phone. Tap the floating edge handle to highlight text, then tap any line to copy it and automatically end the session.'
+                    : 'Switch to YouTube or any other app on your phone. Tap the floating edge handle on the side of your screen to highlight every text block, then tap any block to copy the full line.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
@@ -1021,6 +1036,18 @@ export function CaptureStage({
             </p>
           )}
         </div>
+
+        {/* Session Automation Settings */}
+        <SessionAutomationCard
+          settings={sessionSettings}
+          onChange={onUpdateSessionSettings}
+          isAndroidNative={nativeStatus.supported}
+          hasAccessibilityPermission={nativeStatus.hasAccessibilityPermission}
+          installedApps={installedApps}
+          onRefreshInstalledApps={onRefreshInstalledApps}
+          onOpenAccessibilitySettings={onOpenAccessibilitySettings}
+          compact
+        />
 
         {/* Recent Clipboard Snippets */}
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">

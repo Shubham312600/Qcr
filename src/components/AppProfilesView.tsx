@@ -1,7 +1,14 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowRight, Info, Plus, Trash2 } from 'lucide-react';
-import type { AppProfile, OcrLanguage, TextCleanupMode } from '../types/ocr';
+import type {
+  AppProfile,
+  InstalledAndroidApp,
+  OcrLanguage,
+  SessionAutomationSettings,
+  TextCleanupMode,
+} from '../types/ocr';
 import { CLEANUP_MODE_LABELS, OCR_LANGUAGE_LABELS } from '../utils/profiles';
+import { SessionAutomationCard } from './SessionAutomationCard';
 
 interface AppProfilesViewProps {
   profiles: AppProfile[];
@@ -20,6 +27,13 @@ interface AppProfilesViewProps {
     pauseWhenTabHidden: boolean;
   }) => boolean;
   onDeleteProfile: (profileId: string) => void;
+  sessionSettings: SessionAutomationSettings;
+  onUpdateSessionSettings: (patch: Partial<SessionAutomationSettings>) => void;
+  isAndroidNative: boolean;
+  hasAccessibilityPermission: boolean;
+  installedApps: InstalledAndroidApp[];
+  onRefreshInstalledApps: () => void;
+  onOpenAccessibilitySettings: () => void;
 }
 
 export function AppProfilesView({
@@ -29,6 +43,13 @@ export function AppProfilesView({
   onUpdateProfile,
   onCreateProfile,
   onDeleteProfile,
+  sessionSettings,
+  onUpdateSessionSettings,
+  isAndroidNative,
+  hasAccessibilityPermission,
+  installedApps,
+  onRefreshInstalledApps,
+  onOpenAccessibilitySettings,
 }: AppProfilesViewProps) {
   const [name, setName] = useState('');
   const [targetHint, setTargetHint] = useState('');
@@ -69,12 +90,22 @@ export function AppProfilesView({
     <section aria-label="App Session Profiles" className="space-y-6">
       <div>
         <h1 className="text-xl font-semibold text-slate-900">
-          App Session Profiles
+          App Session Profiles & Settings
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Configure how OCR behaves while capturing text from YouTube, presentations, code editors, or custom windows.
+          Configure instant launch automation, auto-stop after copying, and per-app OCR formatting rules.
         </p>
       </div>
+
+      <SessionAutomationCard
+        settings={sessionSettings}
+        onChange={onUpdateSessionSettings}
+        isAndroidNative={isAndroidNative}
+        hasAccessibilityPermission={hasAccessibilityPermission}
+        installedApps={installedApps}
+        onRefreshInstalledApps={onRefreshInstalledApps}
+        onOpenAccessibilitySettings={onOpenAccessibilitySettings}
+      />
 
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-start gap-3">
         <Info className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" />

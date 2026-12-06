@@ -241,6 +241,7 @@ public class ScreenCaptureService extends Service {
 
     private Notification buildNotification() {
         Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.putExtra(MainActivity.EXTRA_OPEN_UI, true);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent openPending = PendingIntent.getActivity(
             this,
@@ -576,11 +577,25 @@ public class ScreenCaptureService extends Service {
         );
         topBar.addView(hintView, hintLp);
 
+        TextView appBtn = new TextView(this);
+        appBtn.setText("App");
+        appBtn.setTextColor(Color.parseColor("#93C5FD"));
+        appBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        appBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        appBtn.setOnClickListener(v -> {
+            dismissCaptureOverlay(true);
+            Intent openUiIntent = new Intent(this, MainActivity.class);
+            openUiIntent.putExtra(MainActivity.EXTRA_OPEN_UI, true);
+            openUiIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(openUiIntent);
+        });
+        topBar.addView(appBtn);
+
         TextView stopBtn = new TextView(this);
         stopBtn.setText("Stop");
         stopBtn.setTextColor(Color.parseColor("#FCA5A5"));
         stopBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        stopBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        stopBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
         stopBtn.setOnClickListener(v -> {
             tearDownAll();
             stopSelf();
@@ -656,10 +671,18 @@ public class ScreenCaptureService extends Service {
         );
 
         String preview = text.length() > 48 ? text.substring(0, 48) + "…" : text;
-        Toast.makeText(this, "Copied: " + preview, Toast.LENGTH_SHORT).show();
+        boolean autoStop = ClipLensNativePlugin.isAutoStopAfterCopyEnabled(this);
 
-        // Dismiss overlay immediately after 1-tap copy and keep floating edge handle ready
-        dismissCaptureOverlay(true);
+        if (autoStop) {
+            Toast.makeText(this, "Copied: " + preview, Toast.LENGTH_SHORT).show();
+            // Automatically end the capture session and turn off the floating edge button
+            tearDownAll();
+            stopSelf();
+        } else {
+            Toast.makeText(this, "Copied: " + preview, Toast.LENGTH_SHORT).show();
+            // Dismiss overlay immediately after 1-tap copy and keep floating edge handle ready
+            dismissCaptureOverlay(true);
+        }
     }
 
     private void dismissCaptureOverlay(boolean restoreEdgeHandle) {

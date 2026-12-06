@@ -4,7 +4,10 @@ import path from 'node:path';
 const rootDir = process.cwd();
 const androidDir = path.resolve(process.env.ANDROID_PROJECT_DIR || path.join(rootDir, 'android'));
 const templateJavaDir = path.join(rootDir, 'android-native', 'java', 'com', 'cliplens', 'ocr');
+const templateXmlDir = path.join(rootDir, 'android-native', 'res', 'xml');
 const targetJavaDir = path.join(androidDir, 'app', 'src', 'main', 'java', 'com', 'cliplens', 'ocr');
+const targetXmlDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'xml');
+const stringsXmlPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
 const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
 const appBuildGradlePath = path.join(androidDir, 'app', 'build.gradle');
 
@@ -22,11 +25,58 @@ function copyNativeJavaSources() {
   }
 }
 
+function copyNativeXmlResources() {
+  if (!fs.existsSync(templateXmlDir)) {
+    throw new Error(`Missing native XML templates at ${templateXmlDir}`);
+  }
+  fs.mkdirSync(targetXmlDir, { recursive: true });
+  const files = fs.readdirSync(templateXmlDir).filter((file) => file.endsWith('.xml'));
+  for (const file of files) {
+    const src = path.join(templateXmlDir, file);
+    const dest = path.join(targetXmlDir, file);
+    fs.copyFileSync(src, dest);
+    console.log(`Copied native XML resource: ${file}`);
+  }
+}
+
+function patchStringsXml() {
+  if (!fs.existsSync(stringsXmlPath)) {
+    throw new Error(`Missing strings.xml at ${stringsXmlPath}`);
+  }
+  let xml = fs.readFileSync(stringsXmlPath, 'utf8');
+  if (!xml.includes('cliplens_accessibility_description')) {
+    if (!xml.includes('</resources>')) {
+      throw new Error('Malformed strings.xml: missing </resources>');
+    }
+    const entry =
+      '    <string name="cliplens_accessibility_description">Automatically starts ClipLens on-screen text extraction when your chosen apps open and turns it off when you leave or close them.</string>';
+    xml = xml.replace('</resources>', `${entry}\n</resources>`);
+    fs.writeFileSync(stringsXmlPath, xml, 'utf8');
+    console.log('Patched strings.xml with accessibility service description.');
+  }
+}
+
 function patchAndroidManifest() {
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`Missing AndroidManifest.xml at ${manifestPath}`);
   }
   let manifest = fs.readFileSync(manifestPath, 'utf8');
+
+  const queriesSnippet = [
+    '    <queries>',
+    '        <intent>',
+    '            <action android:name="android.intent.action.MAIN" />',
+    '            <category android:name="android.intent.category.LAUNCHER" />',
+    '        </intent>',
+    '    </queries>',
+  ].join('\n');
+
+  if (!manifest.includes('<queries>')) {
+    if (!manifest.includes('<application')) {
+      throw new Error('Malformed AndroidManifest.xml: missing <application');
+    }
+    manifest = manifest.replace('<application', `${queriesSnippet}\n\n    <application`);
+  }
 
   const requiredPermissions = [
     'android.permission.SYSTEM_ALERT_WINDOW',
@@ -62,7 +112,7 @@ function patchAndroidManifest() {
     manifest = manifest.replace('</application>', `${metadataSnippet}\n    </application>`);
   }
 
-  const serviceSnippet = [
+  const captureServiceSnippet = [
     '        <service',
     '            android:name=".ScreenCaptureService"',
     '            android:enabled="true"',
@@ -74,11 +124,47 @@ function patchAndroidManifest() {
     if (!manifest.includes('</application>')) {
       throw new Error('Malformed AndroidManifest.xml: missing </application>');
     }
-    manifest = manifest.replace('</application>', `${serviceSnippet}\n    </application>`);
+    manifest = manifest.replace('</application>', `${captureServiceSnippet}\n    </application>`);
+  }
+
+  const watcherServiceSnippet = [
+    '        <service',
+    '            android:name=".ClipLensAppWatcherService"',
+    '            android:label="ClipLens App Auto-Trigger"',
+    '            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"',
+    '            android:exported="false">',
+    '            <intent-filter>',
+    '                <action android:name="android.accessibilityservice.AccessibilityService" />',
+    '            </intent-filter>',
+    '            <meta-data',
+    '                android:name="android.accessibilityservice"',
+    '                android:resource="@xml/cliplens_accessibility_config" />',
+    '        </service>',
+  ].join('\n');
+
+  if (!manifest.includes('.ClipLensAppWatcherService')) {
+    if (!manifest.includes('</application>')) {
+      throw new Error('Malformed AndroidManifest.xml: missing </application>');
+    }
+    manifest = manifest.replace('</application>', `${watcherServiceSnippet}\n    </application>`);
   }
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('Patched AndroidManifest.xml with MediaProjection service, ML Kit OCR metadata, and permissions.');
+  console.log('Patched AndroidManifest.xml with queries, MediaProjection service, App Watcher accessibility service, and ML Kit metadata.');
+}
+
+function patchVariablesGradle() {
+  const variablesGradlePath = path.join(androidDir, 'variables.gradle');
+  if (!fs.existsSync(variablesGradlePath)) {
+    throw new Error(`Missing variables.gradle at ${variablesGradlePath}`);
+  }
+  let vars = fs.readFileSync(variablesGradlePath, 'utf8');
+  vars = vars.replace(/minSdkVersion\s*=\s*(\d+)/, (_, current) => {
+    const next = Math.max(24, Number(current));
+    return `minSdkVersion = ${next}`;
+  });
+  fs.writeFileSync(variablesGradlePath, vars, 'utf8');
+  console.log('Patched variables.gradle with minSdkVersion >= 24.');
 }
 
 function patchAppBuildGradle() {
@@ -121,21 +207,9 @@ function patchAppBuildGradle() {
   console.log('Patched app/build.gradle with Play Services ML Kit OCR 19.0.2, Android 15 packaging, and version.');
 }
 
-function patchVariablesGradle() {
-  const variablesGradlePath = path.join(androidDir, 'variables.gradle');
-  if (!fs.existsSync(variablesGradlePath)) {
-    throw new Error(`Missing variables.gradle at ${variablesGradlePath}`);
-  }
-  let vars = fs.readFileSync(variablesGradlePath, 'utf8');
-  vars = vars.replace(/minSdkVersion\s*=\s*(\d+)/, (_, current) => {
-    const next = Math.max(24, Number(current));
-    return `minSdkVersion = ${next}`;
-  });
-  fs.writeFileSync(variablesGradlePath, vars, 'utf8');
-  console.log('Patched variables.gradle with minSdkVersion >= 24.');
-}
-
 copyNativeJavaSources();
+copyNativeXmlResources();
+patchStringsXml();
 patchAndroidManifest();
 patchVariablesGradle();
 patchAppBuildGradle();

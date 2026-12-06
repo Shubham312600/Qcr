@@ -5,11 +5,13 @@ import type {
   CaptureSourceKind,
   ClipItem,
   DetectedTextRegion,
+  InstalledAndroidApp,
   NativeCapturedClip,
   NativeOverlayStatus,
   OcrLanguage,
   OcrProgressState,
   SelectionRect,
+  SessionAutomationSettings,
   TextCleanupMode,
   WorkspaceTab,
 } from './types/ocr';
@@ -24,16 +26,24 @@ import {
   formatExtractedText,
   prependClipWithDedupe,
 } from './utils/ocrFormatting';
+import {
+  DEFAULT_SESSION_SETTINGS,
+  normalizeSessionSettings,
+  shouldAutoStopSessionAfterCopy,
+} from './utils/sessionSettings';
 import { copyTextToClipboard } from './utils/clipboard';
 import { prepareCanvasForOcr, runOcrOnCanvas } from './utils/ocrEngine';
 import {
   drainNativeAndroidClips,
+  getInstalledAndroidApps,
   getNativeOverlayStatus,
   isAndroidNativeApp,
+  openNativeAccessibilitySettings,
   requestNativeOverlayPermission,
   startNativeAndroidSession,
   stopNativeAndroidSession,
   subscribeNativeAndroidEvents,
+  syncNativeSessionSettings,
 } from './utils/nativeBridge';
 import type { SampleFramePreset } from './utils/sampleFrames';
 import { Sidebar } from './components/Sidebar';
@@ -44,6 +54,7 @@ import { AppProfilesView } from './components/AppProfilesView';
 const STORAGE_CLIPS_KEY = 'cliplens.clips.v1';
 const STORAGE_PROFILES_KEY = 'cliplens.profiles.v1';
 const STORAGE_ACTIVE_PROFILE_KEY = 'cliplens.activeProfile.v1';
+const STORAGE_SESSION_SETTINGS_KEY = 'cliplens.sessionSettings.v1';
 
 function loadStoredJson<T>(key: string, fallback: T): T {
   try {
@@ -79,6 +90,13 @@ export default function App() {
     loadStoredJson<ClipItem[]>(STORAGE_CLIPS_KEY, [])
   );
 
+  const [sessionSettings, setSessionSettings] = useState<SessionAutomationSettings>(
+    () =>
+      normalizeSessionSettings(
+        loadStoredJson<unknown>(STORAGE_SESSION_SETTINGS_KEY, DEFAULT_SESSION_SETTINGS)
+      )
+  );
+
   const [sourceKind, setSourceKind] = useState<CaptureSourceKind>('idle');
   const [sourceLabel, setSourceLabel] = useState<string>('');
   const [imageUrl, setImageUrl] = useState<string | null>(null);
@@ -91,8 +109,10 @@ export default function App() {
   const [nativeStatus, setNativeStatus] = useState<NativeOverlayStatus>({
     supported: isAndroidNativeApp(),
     hasOverlayPermission: false,
+    hasAccessibilityPermission: false,
     isSessionActive: false,
   });
+  const [installedApps, setInstalledApps] = useState<InstalledAndroidApp[]>([]);
 
   const [extractedText, setExtractedText] = useState('');
   const [rawExtractedText, setRawExtractedText] = useState('');
@@ -140,6 +160,28 @@ export default function App() {
     }
   }, [clips]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_SESSION_SETTINGS_KEY,
+        JSON.stringify(sessionSettings)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+    void syncNativeSessionSettings(sessionSettings);
+  }, [sessionSettings]);
+
+  const handleUpdateSessionSettings = useCallback(
+    (patch: Partial<SessionAutomationSettings>) => {
+      setSessionSettings((prev) => ({
+        ...prev,
+        ...patch,
+      }));
+    },
+    []
+  );
+
   const ingestNativeClips = useCallback((nativeClips: NativeCapturedClip[]) => {
     if (nativeClips.length === 0) return;
     const profile = activeProfileRef.current;
@@ -186,19 +228,35 @@ export default function App() {
     ingestNativeClips(pending);
   }, [ingestNativeClips]);
 
+  const refreshInstalledApps = useCallback(async () => {
+    if (!isAndroidNativeApp()) return;
+    const apps = await getInstalledAndroidApps();
+    setInstalledApps(apps);
+  }, []);
+
+  const handleOpenAccessibilitySettings = useCallback(async () => {
+    await openNativeAccessibilitySettings();
+  }, []);
+
   // Subscribe to native Android events & sync when returning to app
   useEffect(() => {
     if (!isAndroidNativeApp()) return;
     let cleanup = () => {};
 
     void syncNativeAndroidState();
+    void refreshInstalledApps();
     void subscribeNativeAndroidEvents({
       onSessionChange: (data) => {
-        setNativeStatus({
+        setNativeStatus((prev) => ({
+          ...prev,
           supported: true,
           hasOverlayPermission: data.hasOverlayPermission,
+          hasAccessibilityPermission:
+            typeof data.hasAccessibilityPermission === 'boolean'
+              ? data.hasAccessibilityPermission
+              : prev.hasAccessibilityPermission,
           isSessionActive: data.isSessionActive,
-        });
+        }));
         if (data.isSessionActive) {
           setSourceKind('native-android');
           setSourceLabel('Android Floating Edge Handle');
@@ -229,7 +287,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onResume);
       window.removeEventListener('focus', onResume);
     };
-  }, [ingestNativeClips, syncNativeAndroidState]);
+  }, [ingestNativeClips, refreshInstalledApps, syncNativeAndroidState]);
 
   const revokePreviousObjectUrl = useCallback(() => {
     if (objectUrlRef.current) {
@@ -487,6 +545,9 @@ export default function App() {
 
             if (activeProfile.autoCopyToClipboard) {
               await handleCopyText(cleaned);
+              if (shouldAutoStopSessionAfterCopy(sessionSettings, sourceKind)) {
+                stopSession();
+              }
             }
           }
         }
@@ -501,7 +562,7 @@ export default function App() {
         });
       }
     },
-    [activeProfile, handleCopyText]
+    [activeProfile, handleCopyText, sessionSettings, sourceKind, stopSession]
   );
 
   const handleRunCropOcr = useCallback(
@@ -555,6 +616,9 @@ export default function App() {
 
           if (activeProfile.autoCopyToClipboard) {
             await handleCopyText(cleaned);
+            if (shouldAutoStopSessionAfterCopy(sessionSettings, sourceKind)) {
+              stopSession();
+            }
           }
         }
       } catch (err) {
@@ -568,7 +632,7 @@ export default function App() {
         });
       }
     },
-    [activeProfile, handleCopyText]
+    [activeProfile, handleCopyText, sessionSettings, sourceKind, stopSession]
   );
 
   const handleSelectDetectedRegion = useCallback(
@@ -590,9 +654,12 @@ export default function App() {
         });
         setClips((prev) => prependClipWithDedupe(prev, clip));
         await handleCopyText(cleaned);
+        if (shouldAutoStopSessionAfterCopy(sessionSettings, sourceKind)) {
+          stopSession();
+        }
       }
     },
-    [activeProfile, handleCopyText, sourceLabel]
+    [activeProfile, handleCopyText, sessionSettings, sourceKind, sourceLabel, stopSession]
   );
 
   const handleUpdateProfile = (
@@ -788,6 +855,11 @@ export default function App() {
               recentClips={clips}
               onOpenHistory={() => setActiveTab('history')}
               sessionError={sessionError}
+              sessionSettings={sessionSettings}
+              onUpdateSessionSettings={handleUpdateSessionSettings}
+              installedApps={installedApps}
+              onRefreshInstalledApps={() => void refreshInstalledApps()}
+              onOpenAccessibilitySettings={() => void handleOpenAccessibilitySettings()}
             />
           )}
 
@@ -814,6 +886,13 @@ export default function App() {
               onUpdateProfile={handleUpdateProfile}
               onCreateProfile={handleCreateProfile}
               onDeleteProfile={handleDeleteProfile}
+              sessionSettings={sessionSettings}
+              onUpdateSessionSettings={handleUpdateSessionSettings}
+              isAndroidNative={nativeStatus.supported}
+              hasAccessibilityPermission={nativeStatus.hasAccessibilityPermission}
+              installedApps={installedApps}
+              onRefreshInstalledApps={() => void refreshInstalledApps()}
+              onOpenAccessibilitySettings={() => void handleOpenAccessibilitySettings()}
             />
           )}
         </main>

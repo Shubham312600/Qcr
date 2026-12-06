@@ -3,6 +3,9 @@
 ## Latest Release
 
 ### OS 15–Style Screen Text Extraction & Android 15 Fixes
+- **Specific-App Auto-Trigger (Open to Start, Close to Stop)**: Add any installed Android app (such as YouTube or Chrome) to your Target Apps list with a master toggle and per-app switches. When enabled, ClipLens automatically starts the floating edge capture session the moment a chosen app opens and turns it off automatically when you leave or close that app.
+- **Instant Auto-Start on App Open**: Added a Session Automation setting that launches live screen capture immediately when you open ClipLens without showing the app interface (tap Cancel, the notification, or the overlay `App` button anytime to open settings).
+- **Auto-Stop Session After Copying**: Enabled automatic session stop after copying text so both the capture session and floating edge button turn off right after a clip is copied (configurable in Session Automation settings).
 - **Android 15 APK Install & Size Fix**: Switched OCR to Google Play Services ML Kit (`19.0.2`) to remove 43 MB of 4 KB-aligned native `.so` binaries (cutting APK size from ~47 MB back to ~5 MB for full Android 15 16 KB compatibility), persisted the CI signing keystore across releases so future updates install in place, and added `apksigner`/`aapt2` APK verification before release.
 - **Native Android 15 Live Screen Session**: Added a Capacitor `ClipLensNative` plugin and Android 14/15 `MediaProjection` foreground service so live screen capture works directly inside the Android APK over YouTube and any other app.
 - **Floating Edge Handle & Instant Full-Line Tap-to-Copy**: Tap the draggable floating edge tab over any app to freeze the screen, highlight every detected text line with on-device ML Kit OCR, tap once to copy the complete line/block to your clipboard, and immediately dismiss the overlay.
