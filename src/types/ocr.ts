@@ -4,7 +4,9 @@ export type TextCleanupMode = 'preserve-lines' | 'single-line' | 'trimmed';
 
 export type OcrLanguage = 'eng' | 'spa' | 'fra' | 'deu';
 
-export type CaptureSourceKind = 'idle' | 'screen' | 'image' | 'sample';
+export type CaptureSourceKind = 'idle' | 'screen' | 'image' | 'sample' | 'native-android';
+
+export type CaptureInteractionMode = 'tap-block' | 'drag-crop';
 
 export interface SelectionRect {
   x: number;
@@ -16,6 +18,31 @@ export interface SelectionRect {
 export interface Dimensions {
   width: number;
   height: number;
+}
+
+export interface DetectedTextRegion {
+  id: string;
+  text: string;
+  confidence: number;
+  /** Normalized 0..1 coordinates relative to source frame */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  level: 'line' | 'block';
+}
+
+export interface NativeCapturedClip {
+  id: string;
+  text: string;
+  sourceLabel: string;
+  createdAt: number;
+}
+
+export interface NativeOverlayStatus {
+  supported: boolean;
+  hasOverlayPermission: boolean;
+  isSessionActive: boolean;
 }
 
 export interface AppProfile {

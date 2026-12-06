@@ -1,5 +1,6 @@
 import { createWorker, type Worker } from 'tesseract.js';
-import type { OcrLanguage, SelectionRect } from '../types/ocr';
+import type { DetectedTextRegion, OcrLanguage, SelectionRect } from '../types/ocr';
+import { normalizeOcrBoxesToRegions, type RawOcrBox } from './textRegions';
 
 let activeWorker: Worker | null = null;
 let activeLanguage: OcrLanguage | null = null;
@@ -101,12 +102,59 @@ export async function runOcrOnCanvas(
   canvas: HTMLCanvasElement,
   language: OcrLanguage,
   onProgress: (progress: number, message: string) => void
-): Promise<{ text: string; confidence: number }> {
+): Promise<{ text: string; confidence: number; regions: DetectedTextRegion[] }> {
   const worker = await getWorker(language, onProgress);
-  onProgress(25, 'Scanning selected region...');
-  const result = await worker.recognize(canvas);
+  onProgress(25, 'Detecting selectable text blocks...');
+
+  // Request structured blocks output so every full line/block has exact bounding boxes
+  const result = await worker.recognize(canvas, {}, { text: true, blocks: true });
+
+  const rawBoxes: RawOcrBox[] = [];
+  const blocks = result.data.blocks ?? [];
+
+  for (const block of blocks) {
+    const paragraphs = block.paragraphs ?? [];
+    let addedLineInBlock = false;
+
+    for (const paragraph of paragraphs) {
+      const lines = paragraph.lines ?? [];
+      for (const line of lines) {
+        const cleanLine = (line.text ?? '').trim();
+        if (!cleanLine || !line.bbox) continue;
+        rawBoxes.push({
+          text: cleanLine,
+          confidence: line.confidence ?? block.confidence ?? result.data.confidence ?? 0,
+          x0: line.bbox.x0,
+          y0: line.bbox.y0,
+          x1: line.bbox.x1,
+          y1: line.bbox.y1,
+          level: 'line',
+        });
+        addedLineInBlock = true;
+      }
+    }
+
+    if (!addedLineInBlock && block.text?.trim() && block.bbox) {
+      rawBoxes.push({
+        text: block.text.trim(),
+        confidence: block.confidence ?? result.data.confidence ?? 0,
+        x0: block.bbox.x0,
+        y0: block.bbox.y0,
+        x1: block.bbox.x1,
+        y1: block.bbox.y1,
+        level: 'block',
+      });
+    }
+  }
+
+  const regions = normalizeOcrBoxesToRegions(rawBoxes, {
+    width: canvas.width,
+    height: canvas.height,
+  });
+
   return {
     text: result.data.text ?? '',
     confidence: typeof result.data.confidence === 'number' ? result.data.confidence : 0,
+    regions,
   };
 }

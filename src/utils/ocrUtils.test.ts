@@ -18,6 +18,7 @@ import {
   deleteProfileById,
   updateProfileById,
 } from './profiles';
+import { findRegionAtPoint, normalizeOcrBoxesToRegions } from './textRegions';
 
 test('normalizeDragRect handles reverse drag and clamps within bounds', () => {
   const rect = normalizeDragRect(420, 310, -25, 50, { width: 400, height: 300 });
@@ -177,4 +178,39 @@ test('profile helpers create, update, and protect default profiles from deletion
 
   const afterCustomDelete = deleteProfileById(updated, custom.id);
   assert.equal(afterCustomDelete.length, DEFAULT_APP_PROFILES.length);
+});
+
+test('normalizeOcrBoxesToRegions normalizes coordinates, filters low-confidence noise, and sorts in reading order', () => {
+  const regions = normalizeOcrBoxesToRegions(
+    [
+      { text: 'Second Line', confidence: 91, x0: 100, y0: 400, x1: 500, y1: 450, level: 'line' },
+      { text: 'Noise Artifact', confidence: 12, x0: 10, y0: 10, x1: 60, y1: 30, level: 'line' },
+      { text: 'First   Line', confidence: 96, x0: 100, y0: 100, x1: 600, y1: 160, level: 'line' },
+      { text: '   ', confidence: 99, x0: 10, y0: 20, x1: 100, y1: 50, level: 'line' },
+    ],
+    { width: 1000, height: 1000 }
+  );
+
+  assert.equal(regions.length, 2);
+  assert.equal(regions[0].text, 'First Line');
+  assert.equal(regions[1].text, 'Second Line');
+  assert.ok(regions[0].x >= 0 && regions[0].x < 0.1);
+  assert.ok(regions[0].width > 0.5);
+});
+
+test('findRegionAtPoint selects the enclosing full-line region and favors smaller overlapping box', () => {
+  const regions = normalizeOcrBoxesToRegions(
+    [
+      { text: 'Outer Container Block', confidence: 90, x0: 50, y0: 50, x1: 800, y1: 300, level: 'block' },
+      { text: 'Exact Line Title', confidence: 95, x0: 100, y0: 100, x1: 400, y1: 150, level: 'line' },
+    ],
+    { width: 1000, height: 1000 },
+    { paddingX: 0, paddingY: 0 }
+  );
+
+  const insideInner = findRegionAtPoint(regions, 0.25, 0.125);
+  assert.equal(insideInner?.text, 'Exact Line Title');
+
+  const outsideAll = findRegionAtPoint(regions, 0.95, 0.95);
+  assert.equal(outsideAll, null);
 });

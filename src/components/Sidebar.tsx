@@ -48,7 +48,7 @@ export function Sidebar({
   };
 
   const sidebarContent = (
-    <div className="flex h-full flex-col bg-white border-r border-slate-200">
+    <div className="flex h-full flex-col bg-white border-r border-slate-200 safe-pt safe-pb">
       <div className="flex h-16 items-center justify-between px-6 border-b border-slate-200">
         <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
           ClipLens
@@ -57,7 +57,7 @@ export function Sidebar({
           type="button"
           onClick={onCloseMobile}
           aria-label="Close navigation menu"
-          className="lg:hidden inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+          className="lg:hidden inline-flex h-11 w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
         >
           <X className="h-5 w-5" />
         </button>
@@ -80,7 +80,7 @@ export function Sidebar({
               type="button"
               onClick={() => handleNavClick(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+              className={`w-full flex items-center justify-between gap-3 px-3 min-h-[44px] py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
                 isActive
                   ? 'bg-slate-100 text-slate-900'
                   : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -113,25 +113,27 @@ export function Sidebar({
                 isSessionActive ? 'text-emerald-700' : 'text-slate-500'
               }`}
             >
-              {sourceKind === 'screen'
-                ? 'Live Screen'
-                : isSessionActive
-                  ? 'Frame Loaded'
-                  : 'Idle'}
+              {sourceKind === 'native-android'
+                ? 'Floating Handle'
+                : sourceKind === 'screen'
+                  ? 'Live Screen'
+                  : isSessionActive
+                    ? 'Frame Loaded'
+                    : 'Idle'}
             </span>
           </div>
 
           <p className="text-xs text-slate-500 truncate" title={sourceLabel || 'No source active'}>
             {isSessionActive
               ? sourceLabel
-              : 'Share a window or load an image to copy on-screen text.'}
+              : 'Start a session or load a frame to tap and copy text.'}
           </p>
 
           {isSessionActive && (
             <button
               type="button"
               onClick={onStopSession}
-              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors whitespace-nowrap"
+              className="w-full inline-flex items-center justify-center gap-2 px-3 min-h-[40px] py-2 rounded-lg text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors whitespace-nowrap"
             >
               <Square className="h-3.5 w-3.5" />
               Turn Off Capture

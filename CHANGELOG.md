@@ -1,5 +1,13 @@
 # Changelog
 
+## Latest Release
+
+### OS 15–Style Screen Text Extraction & Android 15 Fixes
+- **Native Android 15 Live Screen Session**: Added a Capacitor `ClipLensNative` plugin and Android 14/15 `MediaProjection` foreground service so live screen capture works directly inside the Android APK over YouTube and any other app.
+- **Floating Edge Handle & Instant Full-Line Tap-to-Copy**: Tap the draggable floating edge tab over any app to freeze the screen, highlight every detected text line with bundled Google ML Kit OCR, tap once to copy the complete line/block to your clipboard, and immediately dismiss the overlay.
+- **Web Tap-to-Copy Mode**: Upgraded the Capture Stage with automatic full-line/block highlights (`Tap Block` default alongside `Drag Crop`) so a single tap copies the full line immediately and dismisses the highlight overlay.
+- **Android 15 Safe-Area Fix**: Added native `WindowInsetsCompat` padding and CSS `safe-area-inset` handling so the top status bar never overlaps the app header.
+
 ## v1.0.1
 
 ### Fixes & Release Automation

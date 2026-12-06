@@ -150,14 +150,7 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
-          node -e '
-            const fs = require("fs");
-            const file = "android/app/build.gradle";
-            let gradle = fs.readFileSync(file, "utf8");
-            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${process.env.VERSION_CODE}`);
-            gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${process.env.VERSION_NAME}"`);
-            fs.writeFileSync(file, gradle);
-          '
+          node scripts/configure-android-native.mjs
           cd android
           chmod +x gradlew
           for attempt in 1 2 3; do

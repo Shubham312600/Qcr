@@ -4,6 +4,9 @@ import type {
   AppProfile,
   CaptureSourceKind,
   ClipItem,
+  DetectedTextRegion,
+  NativeCapturedClip,
+  NativeOverlayStatus,
   OcrLanguage,
   OcrProgressState,
   SelectionRect,
@@ -23,6 +26,15 @@ import {
 } from './utils/ocrFormatting';
 import { copyTextToClipboard } from './utils/clipboard';
 import { prepareCanvasForOcr, runOcrOnCanvas } from './utils/ocrEngine';
+import {
+  drainNativeAndroidClips,
+  getNativeOverlayStatus,
+  isAndroidNativeApp,
+  requestNativeOverlayPermission,
+  startNativeAndroidSession,
+  stopNativeAndroidSession,
+  subscribeNativeAndroidEvents,
+} from './utils/nativeBridge';
 import type { SampleFramePreset } from './utils/sampleFrames';
 import { Sidebar } from './components/Sidebar';
 import { CaptureStage } from './components/CaptureStage';
@@ -74,6 +86,13 @@ export default function App() {
   const [isFrozen, setIsFrozen] = useState(false);
   const [isPausedByVisibility, setIsPausedByVisibility] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [detectedRegions, setDetectedRegions] = useState<DetectedTextRegion[]>([]);
+
+  const [nativeStatus, setNativeStatus] = useState<NativeOverlayStatus>({
+    supported: isAndroidNativeApp(),
+    hasOverlayPermission: false,
+    isSessionActive: false,
+  });
 
   const [extractedText, setExtractedText] = useState('');
   const [rawExtractedText, setRawExtractedText] = useState('');
@@ -93,6 +112,9 @@ export default function App() {
     () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0],
     [profiles, activeProfileId]
   );
+
+  const activeProfileRef = useRef(activeProfile);
+  activeProfileRef.current = activeProfile;
 
   useEffect(() => {
     try {
@@ -118,6 +140,97 @@ export default function App() {
     }
   }, [clips]);
 
+  const ingestNativeClips = useCallback((nativeClips: NativeCapturedClip[]) => {
+    if (nativeClips.length === 0) return;
+    const profile = activeProfileRef.current;
+
+    setClips((prev) => {
+      let next = prev;
+      for (const item of nativeClips) {
+        const clip = createClipItem({
+          id: item.id || `native-${Date.now().toString(36)}`,
+          rawText: item.text,
+          cleanupMode: profile.cleanupMode,
+          sourceLabel: item.sourceLabel || 'Android Floating Overlay',
+          profileId: profile.id,
+          profileName: profile.name,
+          confidence: 96,
+          createdAt: item.createdAt || Date.now(),
+        });
+        next = prependClipWithDedupe(next, clip);
+      }
+      return next;
+    });
+
+    const latest = nativeClips[nativeClips.length - 1];
+    if (latest?.text) {
+      setRawExtractedText(latest.text);
+      setExtractedText(formatExtractedText(latest.text, profile.cleanupMode));
+      setLastConfidence(96);
+    }
+  }, []);
+
+  const syncNativeAndroidState = useCallback(async () => {
+    if (!isAndroidNativeApp()) return;
+    const status = await getNativeOverlayStatus();
+    setNativeStatus(status);
+    if (status.isSessionActive) {
+      setSourceKind('native-android');
+      setSourceLabel('Android Floating Edge Handle');
+    } else {
+      setSourceKind((current) =>
+        current === 'native-android' ? 'idle' : current
+      );
+    }
+    const pending = await drainNativeAndroidClips();
+    ingestNativeClips(pending);
+  }, [ingestNativeClips]);
+
+  // Subscribe to native Android events & sync when returning to app
+  useEffect(() => {
+    if (!isAndroidNativeApp()) return;
+    let cleanup = () => {};
+
+    void syncNativeAndroidState();
+    void subscribeNativeAndroidEvents({
+      onSessionChange: (data) => {
+        setNativeStatus({
+          supported: true,
+          hasOverlayPermission: data.hasOverlayPermission,
+          isSessionActive: data.isSessionActive,
+        });
+        if (data.isSessionActive) {
+          setSourceKind('native-android');
+          setSourceLabel('Android Floating Edge Handle');
+          setSessionError(null);
+        } else {
+          setSourceKind((current) =>
+            current === 'native-android' ? 'idle' : current
+          );
+        }
+      },
+      onClipCaptured: (clip) => {
+        ingestNativeClips([clip]);
+      },
+    }).then((unsub) => {
+      cleanup = unsub;
+    });
+
+    const onResume = () => {
+      if (!document.hidden) {
+        void syncNativeAndroidState();
+      }
+    };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+
+    return () => {
+      cleanup();
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+    };
+  }, [ingestNativeClips, syncNativeAndroidState]);
+
   const revokePreviousObjectUrl = useCallback(() => {
     if (objectUrlRef.current) {
       URL.revokeObjectURL(objectUrlRef.current);
@@ -130,9 +243,15 @@ export default function App() {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
+    if (isAndroidNativeApp()) {
+      void stopNativeAndroidSession().then(() => {
+        setNativeStatus((prev) => ({ ...prev, isSessionActive: false }));
+      });
+    }
     revokePreviousObjectUrl();
     setMediaStream(null);
     setImageUrl(null);
+    setDetectedRegions([]);
     setIsFrozen(false);
     setIsPausedByVisibility(false);
     setSourceKind('idle');
@@ -168,6 +287,7 @@ export default function App() {
       const nextUrl = URL.createObjectURL(file);
       objectUrlRef.current = nextUrl;
       setImageUrl(nextUrl);
+      setDetectedRegions([]);
       setSourceKind('image');
       setSourceLabel(file.name || 'Pasted Screenshot');
       setActiveTab('capture');
@@ -194,12 +314,47 @@ export default function App() {
     return () => window.removeEventListener('paste', handlePaste);
   }, [handleLoadImageFile]);
 
+  const handleRequestNativeOverlayPermission = useCallback(async () => {
+    setSessionError(null);
+    const granted = await requestNativeOverlayPermission();
+    setNativeStatus((prev) => ({ ...prev, hasOverlayPermission: granted }));
+  }, []);
+
   const handleStartScreenSession = useCallback(async () => {
     setSessionError(null);
 
+    // Native Android 15 APK path: MediaProjection + Floating Edge Handle
+    if (isAndroidNativeApp()) {
+      const status = await getNativeOverlayStatus();
+      setNativeStatus(status);
+      if (!status.hasOverlayPermission) {
+        await requestNativeOverlayPermission();
+        setSessionError(
+          'Enable "Allow display over other apps" for ClipLens, then tap Start Floating Screen Session again.'
+        );
+        setActiveTab('capture');
+        return;
+      }
+
+      const res = await startNativeAndroidSession();
+      if (res.started) {
+        revokePreviousObjectUrl();
+        setImageUrl(null);
+        setDetectedRegions([]);
+        setSourceKind('native-android');
+        setSourceLabel('Android Floating Edge Handle');
+        setNativeStatus((prev) => ({ ...prev, isSessionActive: true }));
+      } else if (res.message) {
+        setSessionError(res.message);
+      }
+      setActiveTab('capture');
+      return;
+    }
+
+    // Desktop Web Browser path: Screen Capture API
     if (!navigator.mediaDevices?.getDisplayMedia) {
       setSessionError(
-        'Screen sharing is not available in this browser context. You can still upload or paste screenshots (Ctrl+V), or test with the built-in sample frames.'
+        'Live screen sharing is not supported in this mobile browser. Install the ClipLens Android APK for the floating edge capture handle, or upload a screenshot below.'
       );
       setActiveTab('capture');
       return;
@@ -237,13 +392,14 @@ export default function App() {
       setSessionError(message);
       setActiveTab('capture');
     }
-  }, [stopSession]);
+  }, [revokePreviousObjectUrl, stopSession]);
 
   const handleLoadSampleFrame = useCallback(
     (sample: SampleFramePreset) => {
       stopSession();
       const dataUrl = sample.renderDataUrl();
       setImageUrl(dataUrl);
+      setDetectedRegions([]);
       setSourceKind('sample');
       setSourceLabel(sample.label);
       const matchingProfile = profiles.find((p) => p.id === sample.profileId);
@@ -264,7 +420,91 @@ export default function App() {
     return ok;
   }, []);
 
-  const handleRunOcr = useCallback(
+  const handleScanFullFrame = useCallback(
+    async (
+      source: HTMLImageElement | HTMLVideoElement,
+      label: string,
+      autoCopyWholeText: boolean
+    ) => {
+      const width =
+        source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
+      const height =
+        source instanceof HTMLVideoElement
+          ? source.videoHeight
+          : source.naturalHeight;
+      if (width <= 0 || height <= 0) return;
+
+      setIsPausedByVisibility(false);
+      setOcrProgress({
+        status: 'loading',
+        progress: 12,
+        message: 'Detecting selectable text blocks...',
+      });
+
+      try {
+        const preparedCanvas = prepareCanvasForOcr(source, {
+          x: 0,
+          y: 0,
+          width,
+          height,
+        });
+        const result = await runOcrOnCanvas(
+          preparedCanvas,
+          activeProfile.language,
+          (progress, message) => {
+            setOcrProgress({
+              status: 'recognizing',
+              progress,
+              message,
+            });
+          }
+        );
+
+        setDetectedRegions(result.regions);
+        setOcrProgress({
+          status: 'done',
+          progress: 100,
+          message: `${result.regions.length} blocks ready`,
+        });
+
+        if (autoCopyWholeText) {
+          const cleaned = formatExtractedText(result.text, activeProfile.cleanupMode);
+          setRawExtractedText(result.text);
+          setExtractedText(cleaned);
+          setLastConfidence(Math.round(result.confidence));
+
+          if (cleaned.trim()) {
+            const clip = createClipItem({
+              id: `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+              rawText: result.text,
+              cleanupMode: activeProfile.cleanupMode,
+              sourceLabel: label,
+              profileId: activeProfile.id,
+              profileName: activeProfile.name,
+              confidence: result.confidence,
+            });
+            setClips((prev) => prependClipWithDedupe(prev, clip));
+
+            if (activeProfile.autoCopyToClipboard) {
+              await handleCopyText(cleaned);
+            }
+          }
+        }
+      } catch (err) {
+        setOcrProgress({
+          status: 'error',
+          progress: 0,
+          message:
+            err instanceof Error
+              ? `OCR could not scan this frame: ${err.message}`
+              : 'OCR could not scan this frame. Try another image.',
+        });
+      }
+    },
+    [activeProfile, handleCopyText]
+  );
+
+  const handleRunCropOcr = useCallback(
     async (
       source: HTMLImageElement | HTMLVideoElement,
       cropRect: SelectionRect,
@@ -331,6 +571,30 @@ export default function App() {
     [activeProfile, handleCopyText]
   );
 
+  const handleSelectDetectedRegion = useCallback(
+    async (region: DetectedTextRegion) => {
+      const cleaned = formatExtractedText(region.text, activeProfile.cleanupMode);
+      setRawExtractedText(region.text);
+      setExtractedText(cleaned);
+      setLastConfidence(region.confidence);
+
+      if (cleaned.trim()) {
+        const clip = createClipItem({
+          id: `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          rawText: region.text,
+          cleanupMode: activeProfile.cleanupMode,
+          sourceLabel: `${sourceLabel || 'Screen'} (Tap Block)`,
+          profileId: activeProfile.id,
+          profileName: activeProfile.name,
+          confidence: region.confidence,
+        });
+        setClips((prev) => prependClipWithDedupe(prev, clip));
+        await handleCopyText(cleaned);
+      }
+    },
+    [activeProfile, handleCopyText, sourceLabel]
+  );
+
   const handleUpdateProfile = (
     profileId: string,
     patch: Partial<Omit<AppProfile, 'id' | 'isDefault'>>
@@ -379,6 +643,9 @@ export default function App() {
     setClips((prev) => prev.filter((clip) => clip.pinned));
   };
 
+  const isLiveSessionActive =
+    sourceKind === 'screen' || sourceKind === 'native-android';
+
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
       <Sidebar
@@ -394,79 +661,85 @@ export default function App() {
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-16 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open navigation menu"
-              className="lg:hidden inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
+        {/* Safe-area-aware Sticky Header (prevents Android 15 status bar overlap) */}
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 safe-pt">
+          <div className="h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Open navigation menu"
+                className="lg:hidden inline-flex h-11 w-11 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0"
+              >
+                <Menu className="h-5 w-5" />
+              </button>
 
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="font-display font-semibold text-slate-500 whitespace-nowrap shrink-0 hidden sm:inline">
-                ClipLens
-              </span>
-              <span className="text-slate-300 hidden sm:inline" aria-hidden="true">
-                /
-              </span>
-              <span className="font-display font-semibold text-slate-900 truncate">
-                {TAB_TITLES[activeTab]}
-              </span>
+              <div className="flex items-center gap-2 text-sm min-w-0">
+                <span className="font-display font-semibold text-slate-500 whitespace-nowrap shrink-0 hidden sm:inline">
+                  ClipLens
+                </span>
+                <span
+                  className="text-slate-300 hidden sm:inline"
+                  aria-hidden="true"
+                >
+                  /
+                </span>
+                <span className="font-display font-semibold text-slate-900 truncate">
+                  {TAB_TITLES[activeTab]}
+                </span>
+              </div>
             </div>
-          </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <input
-              ref={headerFileInputRef}
-              type="file"
-              accept="image/*"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) handleLoadImageFile(file);
-                e.target.value = '';
-              }}
-              className="hidden"
-              aria-label="Upload screenshot image"
-            />
-            <button
-              type="button"
-              onClick={() => headerFileInputRef.current?.click()}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-            >
-              <ImageUp className="h-3.5 w-3.5" />
-              Upload Image
-            </button>
-
-            {sourceKind === 'screen' ? (
+            <div className="flex items-center gap-2.5 shrink-0">
+              <input
+                ref={headerFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) handleLoadImageFile(file);
+                  e.target.value = '';
+                }}
+                className="hidden"
+                aria-label="Upload screenshot image"
+              />
               <button
                 type="button"
-                onClick={stopSession}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                onClick={() => headerFileInputRef.current?.click()}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
               >
-                <Square className="h-3.5 w-3.5" />
-                Stop Session
+                <ImageUp className="h-3.5 w-3.5" />
+                Upload Image
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleStartScreenSession()}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === 'capture' && sourceKind === 'idle'
-                    ? 'bg-slate-900 hover:bg-slate-800'
-                    : 'bg-blue-600 hover:bg-blue-700'
-                }`}
-              >
-                <Monitor className="h-3.5 w-3.5" />
-                Start Screen Session
-              </button>
-            )}
+
+              {isLiveSessionActive ? (
+                <button
+                  type="button"
+                  onClick={stopSession}
+                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] py-2 rounded-lg bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  Stop Session
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleStartScreenSession()}
+                  className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] py-2 rounded-lg text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0 ${
+                    activeTab === 'capture' && sourceKind === 'idle'
+                      ? 'bg-slate-900 hover:bg-slate-800'
+                      : 'bg-blue-600 hover:bg-blue-700'
+                  }`}
+                >
+                  <Monitor className="h-3.5 w-3.5" />
+                  {nativeStatus.supported ? 'Start Session' : 'Start Screen Session'}
+                </button>
+              )}
+            </div>
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 py-6">
+        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 py-5 sm:py-6 safe-pb">
           {activeTab === 'capture' && (
             <CaptureStage
               profiles={profiles}
@@ -483,20 +756,29 @@ export default function App() {
               mediaStream={mediaStream}
               isFrozen={isFrozen}
               isPausedByVisibility={isPausedByVisibility}
+              nativeStatus={nativeStatus}
+              onRequestNativeOverlayPermission={() =>
+                void handleRequestNativeOverlayPermission()
+              }
               onStartScreenSession={() => void handleStartScreenSession()}
               onStopSession={stopSession}
               onFreezeFrame={(dataUrl) => {
                 setImageUrl(dataUrl);
+                setDetectedRegions([]);
                 setIsFrozen(true);
               }}
               onResumeLiveFeed={() => {
                 setImageUrl(null);
+                setDetectedRegions([]);
                 setIsFrozen(false);
               }}
               onLoadImageFile={handleLoadImageFile}
               onLoadSampleFrame={handleLoadSampleFrame}
               ocrProgress={ocrProgress}
-              onRunOcr={handleRunOcr}
+              detectedRegions={detectedRegions}
+              onScanFullFrame={handleScanFullFrame}
+              onRunCropOcr={handleRunCropOcr}
+              onSelectDetectedRegion={handleSelectDetectedRegion}
               extractedText={extractedText}
               rawExtractedText={rawExtractedText}
               lastConfidence={lastConfidence}

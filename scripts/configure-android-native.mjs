@@ -1,0 +1,101 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+const rootDir = process.cwd();
+const androidDir = path.resolve(process.env.ANDROID_PROJECT_DIR || path.join(rootDir, 'android'));
+const templateJavaDir = path.join(rootDir, 'android-native', 'java', 'com', 'cliplens', 'ocr');
+const targetJavaDir = path.join(androidDir, 'app', 'src', 'main', 'java', 'com', 'cliplens', 'ocr');
+const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
+const appBuildGradlePath = path.join(androidDir, 'app', 'build.gradle');
+
+function copyNativeJavaSources() {
+  if (!fs.existsSync(templateJavaDir)) {
+    throw new Error(`Missing native Java templates at ${templateJavaDir}`);
+  }
+  fs.mkdirSync(targetJavaDir, { recursive: true });
+  const files = fs.readdirSync(templateJavaDir).filter((file) => file.endsWith('.java'));
+  for (const file of files) {
+    const src = path.join(templateJavaDir, file);
+    const dest = path.join(targetJavaDir, file);
+    fs.copyFileSync(src, dest);
+    console.log(`Copied native Java source: ${file}`);
+  }
+}
+
+function patchAndroidManifest() {
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`Missing AndroidManifest.xml at ${manifestPath}`);
+  }
+  let manifest = fs.readFileSync(manifestPath, 'utf8');
+
+  const requiredPermissions = [
+    'android.permission.SYSTEM_ALERT_WINDOW',
+    'android.permission.FOREGROUND_SERVICE',
+    'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
+    'android.permission.POST_NOTIFICATIONS',
+  ];
+
+  const missingPermissions = requiredPermissions
+    .filter((perm) => !manifest.includes(perm))
+    .map((perm) => `    <uses-permission android:name="${perm}" />`);
+
+  if (missingPermissions.length > 0) {
+    if (!manifest.includes('</manifest>')) {
+      throw new Error('Malformed AndroidManifest.xml: missing </manifest>');
+    }
+    manifest = manifest.replace(
+      '</manifest>',
+      `${missingPermissions.join('\n')}\n</manifest>`
+    );
+  }
+
+  const serviceSnippet = [
+    '        <service',
+    '            android:name=".ScreenCaptureService"',
+    '            android:enabled="true"',
+    '            android:exported="false"',
+    '            android:foregroundServiceType="mediaProjection" />',
+  ].join('\n');
+
+  if (!manifest.includes('.ScreenCaptureService')) {
+    if (!manifest.includes('</application>')) {
+      throw new Error('Malformed AndroidManifest.xml: missing </application>');
+    }
+    manifest = manifest.replace('</application>', `${serviceSnippet}\n    </application>`);
+  }
+
+  fs.writeFileSync(manifestPath, manifest, 'utf8');
+  console.log('Patched AndroidManifest.xml with MediaProjection service and overlay permissions.');
+}
+
+function patchAppBuildGradle() {
+  if (!fs.existsSync(appBuildGradlePath)) {
+    throw new Error(`Missing app/build.gradle at ${appBuildGradlePath}`);
+  }
+  let gradle = fs.readFileSync(appBuildGradlePath, 'utf8');
+
+  const versionCode = process.env.VERSION_CODE;
+  const versionName = process.env.VERSION_NAME;
+  if (versionCode) {
+    gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+  }
+  if (versionName) {
+    gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
+  }
+
+  const mlkitDep = "implementation 'com.google.mlkit:text-recognition:16.0.0'";
+  if (!gradle.includes('com.google.mlkit:text-recognition')) {
+    const depsAnchor = /dependencies\s*\{/;
+    if (!depsAnchor.test(gradle)) {
+      throw new Error('Malformed app/build.gradle: missing dependencies block');
+    }
+    gradle = gradle.replace(depsAnchor, (match) => `${match}\n    ${mlkitDep}`);
+  }
+
+  fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
+  console.log('Patched app/build.gradle with bundled ML Kit Text Recognition and release version.');
+}
+
+copyNativeJavaSources();
+patchAndroidManifest();
+patchAppBuildGradle();
