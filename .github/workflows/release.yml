@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag override (defaults to v<package.json version>)'
+        description: 'Optional release tag override (auto-increments patch version if blank)'
         required: false
         default: ''
 
@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -35,8 +37,68 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure preinstalled Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          if [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Determine release version (auto-increment patch)
+        id: version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { execSync } = require("child_process");
+
+            const parse = (v) => {
+              const m = String(v || "").trim().replace(/^v/, "").match(/^(\d+)\.(\d+)\.(\d+)$/);
+              return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+            };
+            const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+
+            const inputTag = (process.env.INPUT_TAG || "").trim();
+            const refType = process.env.REF_TYPE || "";
+            const refName = (process.env.REF_NAME || "").trim();
+
+            let ver;
+            if (inputTag) {
+              ver = parse(inputTag);
+            } else if (refType === "tag" && parse(refName)) {
+              ver = parse(refName);
+            }
+
+            if (!ver) {
+              const pkgVer = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+              const pkg = parse(pkgVer) || [1, 0, 0];
+              const tags = execSync("git tag -l \"v*.*.*\"", { encoding: "utf8" })
+                .split(/\r?\n/)
+                .map(parse)
+                .filter(Boolean)
+                .sort((a, b) => cmp(b, a));
+
+              if (tags.length > 0 && cmp(tags[0], pkg) >= 0) {
+                ver = [tags[0][0], tags[0][1], tags[0][2] + 1];
+              } else {
+                ver = pkg;
+              }
+            }
+
+            const versionName = `${ver[0]}.${ver[1]}.${ver[2]}`;
+            const tag = `v${versionName}`;
+            const versionCode = ver[0] * 10000 + ver[1] * 100 + ver[2];
+
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version_name=${versionName}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version_code=${versionCode}\n`);
+            console.log(`Resolved release version: ${tag} (versionCode ${versionCode})`);
+          '
 
       - name: Install dependencies
         run: npm install
@@ -50,31 +112,25 @@ jobs:
           npm run build
 
       - name: Build Android APK
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
+          node -e '
+            const fs = require("fs");
+            const file = "android/app/build.gradle";
+            let gradle = fs.readFileSync(file, "utf8");
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${process.env.VERSION_CODE}`);
+            gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${process.env.VERSION_NAME}"`);
+            fs.writeFileSync(file, gradle);
+          '
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-
-      - name: Determine release version
-        id: version
-        env:
-          INPUT_TAG: ${{ github.event.inputs.tag }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          if [ -n "$INPUT_TAG" ]; then
-            TAG="$INPUT_TAG"
-          elif [ "$REF_TYPE" = "tag" ]; then
-            TAG="$REF_NAME"
-          else
-            PKG_VER=$(node -p "require('./package.json').version")
-            TAG="v${PKG_VER}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Package release assets (APK + Web Bundle)
         env:

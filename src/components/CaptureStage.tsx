@@ -120,27 +120,22 @@ export function CaptureStage({
   const isBusy =
     ocrProgress.status === 'loading' || ocrProgress.status === 'recognizing';
 
-  // Bind live MediaStream to <video> element whenever live screen is active
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!videoEl) return;
     if (sourceKind === 'screen' && mediaStream && !isFrozen) {
       videoEl.srcObject = mediaStream;
-      void videoEl.play().catch(() => {
-        // Ignore autoplay promise rejection if stream stops immediately
-      });
+      void videoEl.play().catch(() => {});
     } else {
       videoEl.srcObject = null;
     }
   }, [sourceKind, mediaStream, isFrozen]);
 
-  // Clear selection whenever the underlying image/source changes
   useEffect(() => {
     setSelection(null);
     setDragOrigin(null);
   }, [imageUrl, sourceKind, isFrozen]);
 
-  // Keyboard Escape clears selection
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -310,12 +305,10 @@ export function CaptureStage({
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_390px] gap-6 items-start">
-      {/* Left Column: Primary Interactive Capture Stage */}
       <section
         aria-label="Capture Stage"
         className="bg-white border border-slate-200 rounded-xl overflow-hidden"
       >
-        {/* Stage Controls Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 bg-slate-50/70">
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2">
@@ -408,7 +401,6 @@ export function CaptureStage({
           </div>
         </div>
 
-        {/* Session Error Banner (if any) */}
         {sessionError && (
           <div
             role="alert"
@@ -418,14 +410,12 @@ export function CaptureStage({
           </div>
         )}
 
-        {/* Visibility Pause Notice */}
         {isPausedByVisibility && sourceKind === 'screen' && (
           <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-900">
             Capture paused automatically while ClipLens was in the background. Drag over the frame or click Extract to continue.
           </div>
         )}
 
-        {/* Interactive Canvas / Empty State Viewport */}
         <div
           data-testid="capture-viewport"
           onDragOver={(e) => {
@@ -556,7 +546,6 @@ export function CaptureStage({
                   )
                 )}
 
-                {/* Selection Box Overlay */}
                 {selection && (selection.width > 2 || selection.height > 2) && (
                   <div
                     data-testid="selection-overlay"
@@ -574,7 +563,6 @@ export function CaptureStage({
                   </div>
                 )}
 
-                {/* OCR Progress Overlay */}
                 {isBusy && (
                   <div
                     role="status"
@@ -599,7 +587,6 @@ export function CaptureStage({
                 )}
               </div>
 
-              {/* Quick Sample Switcher Footer Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-500">
                 <div className="flex flex-wrap items-center gap-2">
                   <span>Switch sample:</span>
@@ -627,11 +614,7 @@ export function CaptureStage({
         </div>
       </section>
 
-      {/* Right Column: Extracted Text & Quick Clipboard Panel */}
-      <aside
-        aria-label="Extracted text and clipboard"
-        className="space-y-6"
-      >
+      <aside aria-label="Extracted text and clipboard" className="space-y-6">
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -735,7 +718,6 @@ export function CaptureStage({
           )}
         </div>
 
-        {/* Recent Clipboard Snippets */}
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-slate-900">

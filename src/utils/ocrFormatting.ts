@@ -22,7 +22,6 @@ export function formatExtractedText(raw: string, mode: TextCleanupMode): string 
       .trim();
   }
 
-  // preserve-lines: keep intentional indentation/blank lines while removing trailing noise
   return normalizedLineEndings
     .split('\n')
     .map((line) => line.replace(/[ \t]+$/g, ''))
@@ -77,7 +76,6 @@ export function prependClipWithDedupe(
   );
 
   if (existingIndex === 0) {
-    // Refresh timestamp and confidence on identical top clip without duplicating
     const updated = {
       ...history[0],
       createdAt: nextClip.createdAt,
@@ -96,7 +94,6 @@ export function prependClipWithDedupe(
     return combined;
   }
 
-  // Keep pinned items first when trimming oldest unpinned items
   const pinned = combined.filter((item) => item.pinned);
   const unpinned = combined.filter((item) => !item.pinned);
   const allowedUnpinned = Math.max(0, maxItems - pinned.length);

@@ -76,7 +76,6 @@ export function AppProfilesView({
         </p>
       </div>
 
-      {/* Honest Browser Sandbox Lifecycle Info */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-start gap-3">
         <Info className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" />
         <div className="text-xs text-slate-600 leading-relaxed space-y-1">
@@ -90,7 +89,6 @@ export function AppProfilesView({
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] gap-6 items-start">
-        {/* Existing Profiles List */}
         <div className="space-y-4">
           {profiles.map((profile) => {
             const isSelected = profile.id === activeProfileId;
@@ -234,7 +232,6 @@ export function AppProfilesView({
           })}
         </div>
 
-        {/* Create Custom Profile Form */}
         <form
           onSubmit={handleSubmit}
           className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"

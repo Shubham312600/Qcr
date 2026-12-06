@@ -17,11 +17,9 @@ function createCanvas(width = 1280, height = 720): [HTMLCanvasElement, CanvasRen
 function renderYouTubeTutorialFrame(): string {
   const [canvas, ctx] = createCanvas(1280, 720);
 
-  // Video player background (crisp dark editor inside a YouTube player frame)
   ctx.fillStyle = '#0F172A';
   ctx.fillRect(0, 0, 1280, 720);
 
-  // Subtle top video header bar
   ctx.fillStyle = '#1E293B';
   ctx.fillRect(0, 0, 1280, 76);
 
@@ -29,7 +27,6 @@ function renderYouTubeTutorialFrame(): string {
   ctx.font = '600 28px "Plus Jakarta Sans", Arial, sans-serif';
   ctx.fillText('React Hooks Tutorial: Custom Clipboard Hook', 44, 48);
 
-  // Light code panel so OCR reads every line crisply
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(64, 116, 1152, 476);
 
@@ -55,7 +52,6 @@ function renderYouTubeTutorialFrame(): string {
     ctx.fillText(line, 92, 232 + index * 48);
   });
 
-  // Simulated YouTube player scrubber bar at bottom
   ctx.fillStyle = '#1E293B';
   ctx.fillRect(0, 636, 1280, 84);
   ctx.fillStyle = '#475569';

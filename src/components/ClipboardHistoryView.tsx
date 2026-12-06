@@ -110,7 +110,6 @@ export function ClipboardHistoryView({
         </div>
       </div>
 
-      {/* Filter Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[220px]">
           <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -153,7 +152,6 @@ export function ClipboardHistoryView({
         </button>
       </div>
 
-      {/* Empty States or List */}
       {clips.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
           <h2 className="text-base font-semibold text-slate-900">

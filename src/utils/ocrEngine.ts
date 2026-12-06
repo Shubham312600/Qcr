@@ -41,12 +41,6 @@ async function getWorker(
   return worker;
 }
 
-/**
- * Crops the requested pixel region from a source image or video element,
- * upscales small captures for higher OCR legibility, and automatically inverts
- * dark-mode UI frames (like dark code editors or terminals) so Tesseract
- * receives high-contrast dark text on a light canvas.
- */
 export function prepareCanvasForOcr(
   source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement,
   cropRect: SelectionRect
@@ -79,7 +73,6 @@ export function prepareCanvasForOcr(
   const imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
   const data = imageData.data;
 
-  // Estimate average luminance to detect dark-mode screens (e.g. YouTube dark code videos)
   let totalLuminance = 0;
   const pixelCount = data.length / 4;
   for (let i = 0; i < data.length; i += 16) {
@@ -89,13 +82,11 @@ export function prepareCanvasForOcr(
   const avgLuminance = totalLuminance / sampledCount;
   const isDarkBackground = avgLuminance < 115;
 
-  // Convert to high-contrast grayscale (inverting dark backgrounds)
   for (let i = 0; i < data.length; i += 4) {
     let gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
     if (isDarkBackground) {
       gray = 255 - gray;
     }
-    // Gentle contrast stretch centered around mid-gray
     const contrasted = Math.max(0, Math.min(255, (gray - 128) * 1.35 + 128));
     data[i] = contrasted;
     data[i + 1] = contrasted;

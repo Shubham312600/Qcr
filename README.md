@@ -32,4 +32,4 @@ The installable APK is generated at `android/app/build/outputs/apk/debug/app-deb
 
 ## Automated GitHub Releases (APK + Web)
 
-Pushing to `main` (or pushing a `v*` tag / running **Publish GitHub Release** in the GitHub Actions tab) automatically runs tests, builds the web app and Android APK via Capacitor, and publishes `cliplens-v<version>.apk` and `cliplens-v<version>-web.zip` to the GitHub **Releases** section.
+Every push to `main` or `master` automatically increments the patch version (`v1.0.1`, `v1.0.2`, `v1.0.3`, ...), runs tests, builds the web bundle and Android APK with matching version numbers, and publishes both to your repository's **Releases** section.

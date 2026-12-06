@@ -172,11 +172,9 @@ test('profile helpers create, update, and protect default profiles from deletion
     true
   );
 
-  // Default profile cannot be deleted
   const afterProtectedDelete = deleteProfileById(updated, 'youtube');
   assert.equal(afterProtectedDelete.length, updated.length);
 
-  // Custom profile can be deleted
   const afterCustomDelete = deleteProfileById(updated, custom.id);
   assert.equal(afterCustomDelete.length, DEFAULT_APP_PROFILES.length);
 });
