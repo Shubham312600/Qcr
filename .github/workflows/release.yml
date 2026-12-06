@@ -111,6 +111,36 @@ jobs:
           npm run lint
           npm run build
 
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Google Maven Central mirror for Gradle
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          def redirectMavenCentral = { RepositoryHandler repos ->
+              repos.all { repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                      def u = repo.url.toString()
+                      if (u.startsWith("https://repo.maven.apache.org/maven2") || u.startsWith("https://repo1.maven.org/maven2")) {
+                          repo.url = URI.create(mirrorUrl)
+                      }
+                  }
+              }
+          }
+
+          gradle.beforeProject { project ->
+              redirectMavenCentral(project.buildscript.repositories)
+              redirectMavenCentral(project.repositories)
+          }
+
+          gradle.settingsEvaluated { settings ->
+              redirectMavenCentral(settings.pluginManagement.repositories)
+              redirectMavenCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          EOF
+
       - name: Build Android APK
         env:
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
@@ -130,7 +160,17 @@ jobs:
           '
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          for attempt in 1 2 3; do
+            echo "Gradle assembleDebug attempt ${attempt}..."
+            if ./gradlew assembleDebug --no-daemon; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Retrying Gradle build in 15s..."
+              sleep 15
+            fi
+          done
+          exit 1
 
       - name: Package release assets (APK + Web Bundle)
         env:
