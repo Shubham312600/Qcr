@@ -121,6 +121,21 @@ function patchAppBuildGradle() {
   console.log('Patched app/build.gradle with Play Services ML Kit OCR 19.0.2, Android 15 packaging, and version.');
 }
 
+function patchVariablesGradle() {
+  const variablesGradlePath = path.join(androidDir, 'variables.gradle');
+  if (!fs.existsSync(variablesGradlePath)) {
+    throw new Error(`Missing variables.gradle at ${variablesGradlePath}`);
+  }
+  let vars = fs.readFileSync(variablesGradlePath, 'utf8');
+  vars = vars.replace(/minSdkVersion\s*=\s*(\d+)/, (_, current) => {
+    const next = Math.max(24, Number(current));
+    return `minSdkVersion = ${next}`;
+  });
+  fs.writeFileSync(variablesGradlePath, vars, 'utf8');
+  console.log('Patched variables.gradle with minSdkVersion >= 24.');
+}
+
 copyNativeJavaSources();
 patchAndroidManifest();
+patchVariablesGradle();
 patchAppBuildGradle();
