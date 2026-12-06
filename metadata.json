@@ -1,0 +1,6 @@
+{
+  "name": "ClipLens",
+  "description": "On-screen and image OCR text extractor with interactive region capture, app session profiles, and clipboard history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
